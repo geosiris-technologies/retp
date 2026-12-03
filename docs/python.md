@@ -274,6 +274,9 @@ is `report["islands"][0]`), while `report["stop"]["island"]`, the indexes of
   names an object of the package under `obj_` (`obj_LocalDepth3dCrs`) and the
   server stores it without `obj_` (an OSDU RDDMS deployment, M26): the server
   counts that reference missing although its target is there.
+  `strip_obj_prefix_fallback=True` works around it, off by default (see the
+  keywords below); the server returned to `obj_` at M28, and the option goes
+  once the deployments are past it.
 
 `report["stopped"]` is unchanged, for the code that reads it.
 
@@ -323,6 +326,7 @@ refuses an island and `split=` cuts it, or the connection keeps falling on one.
 | `reconnect` | when the connection falls, open a new session and go on from the first island not committed, at most this many times in a row (`--reconnect`); 0, the default, stops at the fall |
 | `reconnect_pause` | seconds before the first new session, 1 by default, doubling after each fall in a row up to 30 (`--reconnect-pause`) |
 | `resume_session` | with `reconnect`: on each new connection, first ask the server to give the lost session back (OSDU's `ResumeSession`, an OSDU extension a server may not support), then open a new session if it will not (`--resume-session`); `False` by default, refused without `reconnect` and over REST |
+| `strip_obj_prefix_fallback` | for a server that stores RESQML 2.0.1 without `obj_` (an OSDU RDDMS at M26) and refuses a reference that keeps it as missing: after a commit refused for missing references that the references leaving the package do not explain, send the island again, once, with the prefix removed from an EML 2.0 `ContentType` (`type=obj_X`) and from a `resqml20.obj_X` / `eml20.obj_X` `QualifiedType`, nothing else (never `[Content_Types].xml`, a root element name, an `xsi:type` or a 2.2 / 2.3 target); if the count of missing references does not go down, the original references are put back (`--strip-obj-prefix-fallback`); `False` by default, and said in `report["warnings"]` |
 
 The client does not filter the objects by the types the server announced: what
 the server will not take, it refuses, and the refusal is in the report.

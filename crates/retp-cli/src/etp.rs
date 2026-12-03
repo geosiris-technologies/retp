@@ -841,6 +841,16 @@ struct PushArgs {
     /// How many times the pieces of one island may be split again.
     #[arg(long, value_name = "N", default_value_t = 8)]
     split_limit: u32,
+    /// For a Reservoir DDMS that stores RESQML 2.0.1 without the `obj_` prefix
+    /// (open-etp-server at milestone M26) and refuses a reference that keeps
+    /// it as missing: after a commit refused for missing references that the
+    /// references leaving the package do not explain, send again, once, with
+    /// the prefix removed from an EML 2.0 ContentType (`type=obj_X`) and from a
+    /// `resqml20.obj_X` / `eml20.obj_X` QualifiedType - nothing else. If the
+    /// count of missing references does not go down, the original references
+    /// are put back. Said as a warning. Off by default; not needed from M28.
+    #[arg(long)]
+    strip_obj_prefix_fallback: bool,
     /// When the connection falls, open a new session (the whole way, login
     /// included) and go on from the first island not committed, sent again
     /// whole - at most N times in a row; an island the connection falls on
@@ -1313,6 +1323,7 @@ fn push_options<'a>(
             Some(SplitArg::Single) => Split::Single,
         },
         split_limit: args.split_limit,
+        strip_obj_prefix_fallback: args.strip_obj_prefix_fallback,
     }
 }
 
@@ -1560,6 +1571,9 @@ fn said_push_report(report: &energyml_etp_store::push::Report) -> bool {
         eprintln!(
             "warning: the session agreed no Transaction (18): each island went as plain puts, and a refused island may be partly there"
         );
+    }
+    for warning in &report.warnings {
+        eprintln!("warning: {}: {}", warning.name, warning.message);
     }
     for said in &report.left_out {
         eprintln!("left out: {said}");
@@ -2922,6 +2936,14 @@ mod tests {
         assert!(!options.skip_present && options.journal.is_none());
         assert_eq!(options.split, default.split);
         assert_eq!(options.split_limit, default.split_limit);
+        assert!(
+            !options.strip_obj_prefix_fallback,
+            "the obj_ fallback is off unless asked"
+        );
+        assert!(
+            super::push_options(&args_of(&["--strip-obj-prefix-fallback"]), &registry, None)
+                .strip_obj_prefix_fallback
+        );
         assert_eq!(plain.reconnect, 0, "no reconnection unless asked");
 
         for (word, split) in [("halve", Split::Halve), ("single", Split::Single)] {

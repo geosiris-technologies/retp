@@ -67,6 +67,27 @@
 //! known server is documented to use them ([`Cause`]), and, for a missing
 //! reference, the references that may be missing ([`Diagnosis::candidates`]).
 //!
+//! # A server that stores RESQML 2.0.1 without `obj_`
+//!
+//! An OSDU Reservoir DDMS running open-etp-server at milestone M26 stores and
+//! lists RESQML 2.0.1 objects without the prefix (`resqml20.MdDatum`) and
+//! resolves the references of a commit as they are written, so a reference
+//! that keeps `obj_` is refused as missing. It happens in two places: an
+//! EML 2.0 `ContentType` (`...;version=2.0;type=obj_X`) and the
+//! `QualifiedType` a RESQML 2.2 / EML 2.3 object gives a 2.0.1 target
+//! (`resqml20.obj_X`, `eml20.obj_X`). The server went back to the `obj_`
+//! spelling on its main branch (milestone M28); no tagged release has it.
+//!
+//! [`Options::strip_obj_prefix_fallback`], off by default, works around it:
+//! only after a commit refused for missing references that the references
+//! leaving the package do not explain, and only when the objects still to send
+//! hold such references, the island is sent **once** more with the prefix
+//! removed from exactly those two spellings - never `[Content_Types].xml`,
+//! a root element name, an `xsi:type` or a 2.2 / 2.3 target. If the next round
+//! does not lower the server's count, the original references are put back
+//! and the first refusal is the one reported. Either way it is said in
+//! [`Report::warnings`].
+//!
 //! # The plan, without a session
 //!
 //! [`dry_run`] is the same push up to the point where it would ask the
@@ -185,6 +206,18 @@ pub struct Options<'a> {
     /// How many times the pieces of one island of the plan may be split
     /// again - a bound on how far a refusal is chased.
     pub split_limit: u32,
+    /// Off by default. When a commit is refused for missing references that
+    /// the references leaving the package do not explain, and the objects
+    /// still to send hold references that keep the `obj_` prefix of a RESQML
+    /// 2.0.1 type, send the island **once** more with that prefix removed from
+    /// those references, for a store that stores such objects without it (an
+    /// OSDU Reservoir DDMS at milestone M26: `resqml20.MdDatum`) and resolves
+    /// references as they are written. See the module's section on it; said
+    /// in [`Report::warnings`], never silent.
+    ///
+    /// TODO(remove): once the deployments are past M28, where open-etp-server
+    /// stores the `obj_` spelling again (issue 271, merge request 579).
+    pub strip_obj_prefix_fallback: bool,
 }
 
 /// What becomes of an island the store refuses - a write it will not take, a
@@ -231,6 +264,7 @@ impl Default for Options<'_> {
             journal: None,
             split: Split::Off,
             split_limit: 8,
+            strip_obj_prefix_fallback: false,
         }
     }
 }
@@ -1107,8 +1141,9 @@ pub struct Diagnosis {
     /// an object of the package under `obj_` (`obj_LocalDepth3dCrs`) on a
     /// server that stores it without it (an OSDU RDDMS deployment, M26): the
     /// server then counts the reference missing although its target is in the
-    /// dataspace, and the deduction names the wrong pair or none. Empty for
-    /// any other cause.
+    /// dataspace, and the deduction names the wrong pair or none
+    /// ([`Options::strip_obj_prefix_fallback`] is the opt-in way round it).
+    /// Empty for any other cause.
     pub candidates: Vec<(String, String)>,
 }
 
@@ -1202,6 +1237,22 @@ pub struct Report {
     /// Either way the island that was cut was sent again whole: a resumed
     /// session knows nothing of what was in flight.
     pub reopened: Vec<Came>,
+    /// What this side did that the caller did not see happen, each named - so
+    /// far only [`OBJ_PREFIX_FALLBACK`], in the order it happened. Empty for a
+    /// push that did nothing of the kind.
+    pub warnings: Vec<Warning>,
+}
+
+/// The name of the warning [`Options::strip_obj_prefix_fallback`] gives.
+pub const OBJ_PREFIX_FALLBACK: &str = "obj_prefix_fallback";
+
+/// Something this side did on its own, said in the report.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    /// Its name, for a caller that acts on it ([`OBJ_PREFIX_FALLBACK`]).
+    pub name: &'static str,
+    /// What happened, in words.
+    pub message: String,
 }
 
 impl Report {
@@ -1847,6 +1898,33 @@ struct Pushing<'a> {
     said_no_transactions: bool,
     /// Said since it was last read.
     progress: Vec<Progress>,
+    /// Where [`Options::strip_obj_prefix_fallback`] stands.
+    obj_prefix: ObjPrefix,
+}
+
+/// Where the `obj_` fallback stands. It is tried once in a push.
+enum ObjPrefix {
+    /// Not tried yet (and never, unless the option is on).
+    Idle,
+    /// The references are rewritten and the island sent again: the next
+    /// answer says whether it helped.
+    Trying(Box<Trial>),
+    /// It helped: the rewrite stays for what is left to send.
+    Kept,
+    /// Put back, or nothing to rewrite: not tried again.
+    Spent,
+}
+
+/// What the fallback needs to put things back, and to report the first
+/// refusal when it does.
+struct Trial {
+    /// The XML of each object rewritten, as it was, by its URI in the source.
+    originals: BTreeMap<String, Vec<u8>>,
+    /// How many references the server counted missing before the rewrite.
+    missing: u64,
+    /// The first refusal's sentence, and the store's words alone.
+    why: String,
+    said: Said,
 }
 
 impl<'a> Pushing<'a> {
@@ -1899,6 +1977,7 @@ impl<'a> Pushing<'a> {
             stopped,
             said_no_transactions: false,
             progress: Vec::new(),
+            obj_prefix: ObjPrefix::Idle,
         }
     }
 
@@ -2015,6 +2094,7 @@ impl<'a> Pushing<'a> {
             {
                 Opened::Open(transaction) => Some(transaction),
                 Opened::Refused(why) => {
+                    self.put_back_obj_prefix("the transaction would not open");
                     self.refused_at(
                         rank,
                         format!("the transaction would not open: {why}"),
@@ -2026,6 +2106,7 @@ impl<'a> Pushing<'a> {
                     return Ok(());
                 }
                 Opened::Failed { code, message } => {
+                    self.put_back_obj_prefix("the transaction would not open");
                     self.refused_at(
                         rank,
                         format!("the transaction would not open: {message} (ETP error {code})"),
@@ -2079,7 +2160,11 @@ impl<'a> Pushing<'a> {
                         // a transaction it opened itself; the library's own
                         // `commit_transaction` never rolls back.
                         let _ = rollback_transaction(client, transaction).await;
-                        self.refused(rank, why, Some(said), Vec::new());
+                        // The fallback for references that keep `obj_` may
+                        // send this island again instead of refusing it.
+                        if let Some((why, said)) = self.obj_prefix_after_refusal(rank, why, said) {
+                            self.refused(rank, why, Some(said), Vec::new());
+                        }
                     }
                 },
             },
@@ -2093,6 +2178,7 @@ impl<'a> Pushing<'a> {
                     code: first.code,
                     message: first.message.clone(),
                 });
+                self.put_back_obj_prefix("a write was refused");
                 let why = match &transaction {
                     Some(transaction) => {
                         let _ = rollback_transaction(client, transaction).await;
@@ -2136,6 +2222,16 @@ impl<'a> Pushing<'a> {
     /// The island at `rank` committed: counted, said, and recorded in the
     /// journal - a record that fails stops the push after it.
     fn committed(&mut self, rank: usize, island: &Island) {
+        if matches!(self.obj_prefix, ObjPrefix::Trying(_)) {
+            self.obj_prefix = ObjPrefix::Kept;
+            self.report.warnings.push(Warning {
+                name: OBJ_PREFIX_FALLBACK,
+                message: format!(
+                    "island {} committed once the obj_ prefix was removed from the references that kept it; the rewrite is kept for the rest of the push",
+                    rank + 1
+                ),
+            });
+        }
         self.report.sent += 1;
         self.progress.push(Progress::Sent {
             island: rank,
@@ -2233,6 +2329,293 @@ impl<'a> Pushing<'a> {
         });
         self.stopped = true;
     }
+
+    /// A commit was refused, `why` in this side's sentence and `said` in the
+    /// store's words: what the fallback for references that keep `obj_`
+    /// ([`Options::strip_obj_prefix_fallback`]) makes of it. `None` when it
+    /// rewrote the references still to send and the island goes again (the
+    /// transaction is already rolled back); otherwise the refusal to give,
+    /// which after a rewrite that did not help is the **first** one, with the
+    /// original references back.
+    fn obj_prefix_after_refusal(&mut self, rank: usize, why: String, said: Said) -> Option<(String, Said)> {
+        if matches!(self.obj_prefix, ObjPrefix::Trying(_)) {
+            let ObjPrefix::Trying(trial) = std::mem::replace(&mut self.obj_prefix, ObjPrefix::Spent) else {
+                unreachable!("just matched");
+            };
+            let now = missing_count(&said.message);
+            if let Some(now) = now.filter(|now| *now < trial.missing) {
+                // It helped, though not enough: the rewrite stays, and the
+                // refusal given is the new one, which is about what is left.
+                self.obj_prefix = ObjPrefix::Kept;
+                self.report.warnings.push(Warning {
+                    name: OBJ_PREFIX_FALLBACK,
+                    message: format!(
+                        "island {} was refused again after the obj_ prefix was removed, with {now} missing reference(s) instead of {}; the rewrite is kept",
+                        rank + 1,
+                        trial.missing
+                    ),
+                });
+                return Some((why, said));
+            }
+            let Trial {
+                originals,
+                missing,
+                why: first_why,
+                said: first_said,
+            } = *trial;
+            self.restore_xml(originals);
+            self.report.warnings.push(Warning {
+                name: OBJ_PREFIX_FALLBACK,
+                message: format!(
+                    "island {} was refused again after the obj_ prefix was removed, and the count of missing references did not go down ({missing} before, {}); the original references are put back",
+                    rank + 1,
+                    now.map_or_else(|| "not a count of missing references".to_string(), |now| now.to_string())
+                ),
+            });
+            return Some((first_why, first_said));
+        }
+        if !self.options.strip_obj_prefix_fallback || !matches!(self.obj_prefix, ObjPrefix::Idle) {
+            return Some((why, said));
+        }
+        let Cause::MissingReference {
+            count, named, more, ..
+        } = Cause::of(&said.message)
+        else {
+            return Some((why, said));
+        };
+        if self.leaving_explains(rank, count, &named, more) {
+            return Some((why, said));
+        }
+        // What is still to send, this island included: the references live in
+        // the objects, and what was committed already is not touched.
+        let format = self.options.format;
+        let to_send: Vec<String> = self.report.islands[rank..]
+            .iter()
+            .flat_map(|island| island.uris.iter().cloned())
+            .collect();
+        let mut originals: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        for uri in to_send {
+            if let Some(one) = self.ready.get_mut(&uri)
+                && let Some(rewritten) = strip_obj_prefix(&one.xml, format)
+            {
+                originals.insert(uri, std::mem::replace(&mut one.xml, rewritten));
+            }
+        }
+        if originals.is_empty() {
+            // Nothing keeps the prefix: the refusal is not this one's.
+            self.obj_prefix = ObjPrefix::Spent;
+            return Some((why, said));
+        }
+        self.report.warnings.push(Warning {
+            name: OBJ_PREFIX_FALLBACK,
+            message: format!(
+                "island {} was refused for {count} missing reference(s) that the references leaving the package do not explain: the obj_ prefix was removed from the references that keep it, in {} object(s), and the island is sent again, once; if the count does not go down the original references are put back",
+                rank + 1,
+                originals.len()
+            ),
+        });
+        self.obj_prefix = ObjPrefix::Trying(Box::new(Trial {
+            originals,
+            missing: count,
+            why,
+            said,
+        }));
+        None
+    }
+
+    /// Whether the references that leave the package explain what the server
+    /// counted missing in the island at `rank`: the count is no more than
+    /// those references, or - when the server named them - each one it named
+    /// is one of them. Then the fallback is not the answer.
+    fn leaving_explains(&self, rank: usize, count: u64, named: &[NamedReference], more: u64) -> bool {
+        let island: BTreeSet<&str> = self
+            .report
+            .islands
+            .get(rank)
+            .map(|one| one.uris.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        let leaving: Vec<String> = self
+            .report
+            .dangling
+            .iter()
+            .filter(|(from, _)| island.contains(from.as_str()))
+            .map(|(_, to)| to.to_ascii_lowercase())
+            .collect();
+        if named.is_empty() {
+            return count <= leaving.len() as u64;
+        }
+        more == 0
+            && named.iter().all(|one| {
+                let uuid = one.to_uuid.to_ascii_lowercase();
+                leaving.iter().any(|to| to.contains(&uuid))
+            })
+    }
+
+    /// The island that was sent again with the rewritten references was
+    /// refused for another reason (`what`): the original references go back.
+    fn put_back_obj_prefix(&mut self, what: &str) {
+        if !matches!(self.obj_prefix, ObjPrefix::Trying(_)) {
+            return;
+        }
+        let ObjPrefix::Trying(trial) = std::mem::replace(&mut self.obj_prefix, ObjPrefix::Spent) else {
+            unreachable!("just matched");
+        };
+        self.restore_xml(trial.originals);
+        self.report.warnings.push(Warning {
+            name: OBJ_PREFIX_FALLBACK,
+            message: format!("{what} after the obj_ prefix was removed from the references that keep it: the original references are put back"),
+        });
+    }
+
+    /// Put objects' XML back as it was.
+    fn restore_xml(&mut self, originals: BTreeMap<String, Vec<u8>>) {
+        for (uri, xml) in originals {
+            if let Some(one) = self.ready.get_mut(&uri) {
+                one.xml = xml;
+            }
+        }
+    }
+}
+
+/// How many references a refusal's words count missing, when they say so.
+fn missing_count(message: &str) -> Option<u64> {
+    match Cause::of(message) {
+        Cause::MissingReference { count, .. } => Some(count),
+        _ => None,
+    }
+}
+
+/// An object's XML (or JSON) with the `obj_` prefix removed from the two
+/// spellings a server at M26 does not resolve, or `None` when it holds
+/// neither:
+///
+/// - the text of a `ContentType` element, or the value of a `"ContentType"`
+///   key, that is exactly `application/x-<family>+xml;version=2.0;type=obj_<X>`;
+/// - the text of a `QualifiedType` element, or the value of a
+///   `"QualifiedType"` key, that is exactly `resqml20.obj_<X>` or
+///   `eml20.obj_<X>`.
+///
+/// Nothing else is touched: not a root element's name, not an `xsi:type`, not
+/// a title, not a 2.2 / 2.3 type. `[Content_Types].xml` is not an object and
+/// never passes through here.
+fn strip_obj_prefix(data: &[u8], format: WriteFormat) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(data).ok()?;
+    let stripped = match format {
+        WriteFormat::Xml => strip_in_xml(text),
+        WriteFormat::Json => strip_in_json(text),
+    };
+    stripped.map(String::into_bytes)
+}
+
+/// `application/x-<family>+xml;version=2.0;type=obj_<X>` as
+/// `application/x-<family>+xml;version=2.0;type=<X>`.
+fn strip_content_type(value: &str) -> Option<String> {
+    let rest = value.strip_prefix("application/x-")?;
+    let (family, name) = rest.split_once("+xml;version=2.0;type=obj_")?;
+    let word = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    (word(family) && word(name)).then(|| format!("application/x-{family}+xml;version=2.0;type={name}"))
+}
+
+/// `resqml20.obj_<X>` as `resqml20.<X>`, `eml20.obj_<X>` as `eml20.<X>`.
+fn strip_qualified_type(value: &str) -> Option<String> {
+    let (domain, name) = ["resqml20", "eml20"]
+        .into_iter()
+        .find_map(|domain| Some((domain, value.strip_prefix(domain)?.strip_prefix(".obj_")?)))?;
+    let word = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    word.then(|| format!("{domain}.{name}"))
+}
+
+/// [`strip_obj_prefix`] over XML: only the text of the elements whose local
+/// name is `ContentType` or `QualifiedType`.
+fn strip_in_xml(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut rest = text;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let from_tag = &rest[open..];
+        let Some(close) = from_tag.find('>') else {
+            out.push_str(from_tag);
+            rest = "";
+            break;
+        };
+        let tag = &from_tag[..=close];
+        out.push_str(tag);
+        rest = &from_tag[close + 1..];
+        let inside = &tag[1..tag.len() - 1];
+        if inside.starts_with(['/', '?', '!']) || inside.ends_with('/') {
+            continue;
+        }
+        let name = inside.split_whitespace().next().unwrap_or("");
+        let local = name.rsplit(':').next().unwrap_or(name);
+        let rewrite: fn(&str) -> Option<String> = match local {
+            "ContentType" => strip_content_type,
+            "QualifiedType" => strip_qualified_type,
+            _ => continue,
+        };
+        let end = rest.find('<').unwrap_or(rest.len());
+        let value = &rest[..end];
+        match rewrite(value) {
+            Some(new) => {
+                out.push_str(&new);
+                changed = true;
+            }
+            None => out.push_str(value),
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    changed.then_some(out)
+}
+
+/// [`strip_obj_prefix`] over JSON: only the string values of the keys
+/// `"ContentType"` and `"QualifiedType"`.
+fn strip_in_json(text: &str) -> Option<String> {
+    const CONTENT_TYPE: &str = "\"ContentType\"";
+    const QUALIFIED_TYPE: &str = "\"QualifiedType\"";
+    let mut out = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut rest = text;
+    loop {
+        let found = [CONTENT_TYPE, QUALIFIED_TYPE]
+            .into_iter()
+            .filter_map(|key| rest.find(key).map(|at| (at, key)))
+            .min_by_key(|(at, _)| *at);
+        let Some((at, key)) = found else {
+            break;
+        };
+        let after_key = at + key.len();
+        out.push_str(&rest[..after_key]);
+        rest = &rest[after_key..];
+        // `: "value"`, blanks allowed; anything else is not a string value.
+        let Some(after_colon) = rest.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let Some(inside) = after_colon.trim_start().strip_prefix('"') else {
+            continue;
+        };
+        let Some(end) = inside.find('"') else {
+            continue;
+        };
+        let value = &inside[..end];
+        let skipped = &rest[..rest.len() - inside.len()];
+        out.push_str(skipped);
+        let rewritten = if key == CONTENT_TYPE {
+            strip_content_type(value)
+        } else {
+            strip_qualified_type(value)
+        };
+        match rewritten {
+            Some(new) => {
+                out.push_str(&new);
+                changed = true;
+            }
+            None => out.push_str(value),
+        }
+        rest = &inside[end..];
+    }
+    out.push_str(rest);
+    changed.then_some(out)
 }
 
 /// The push as an operation of the runner (`retp_client::resume::run`): one
@@ -3003,5 +3386,99 @@ mod tests {
             // what it was.
             assert_eq!(crate::values_of(&wire).unwrap(), values, "{element_type}");
         }
+    }
+
+    /// The prefix goes from the two spellings and from nothing else: the text
+    /// of a `ContentType` element of EML 2.0 and of a `QualifiedType` element
+    /// of `resqml20` / `eml20`. A root element's name, an `xsi:type`, a title
+    /// that happens to say the same words stay as they are.
+    #[test]
+    fn the_prefix_goes_from_the_two_spellings_and_from_nothing_else() {
+        let before = concat!(
+            "<resqml:obj_PointSetRepresentation xsi:type=\"resqml:obj_Other\" uuid=\"u\">",
+            "<eml:Citation><eml:Title>resqml20.obj_Title</eml:Title></eml:Citation>",
+            "<resqml:LocalCrs><eml:ContentType>application/x-resqml+xml;version=2.0;type=obj_LocalDepth3dCrs</eml:ContentType></resqml:LocalCrs>",
+            "<eml:HdfProxy><eml:ContentType>application/x-eml+xml;version=2.0;type=obj_EpcExternalPartReference</eml:ContentType></eml:HdfProxy>",
+            "<eml:Parent><eml:QualifiedType>resqml20.obj_LocalDepth3dCrs</eml:QualifiedType></eml:Parent>",
+            "<eml:Other><eml:QualifiedType>eml20.obj_EpcExternalPartReference</eml:QualifiedType></eml:Other>",
+            "</resqml:obj_PointSetRepresentation>"
+        );
+        let after = concat!(
+            "<resqml:obj_PointSetRepresentation xsi:type=\"resqml:obj_Other\" uuid=\"u\">",
+            "<eml:Citation><eml:Title>resqml20.obj_Title</eml:Title></eml:Citation>",
+            "<resqml:LocalCrs><eml:ContentType>application/x-resqml+xml;version=2.0;type=LocalDepth3dCrs</eml:ContentType></resqml:LocalCrs>",
+            "<eml:HdfProxy><eml:ContentType>application/x-eml+xml;version=2.0;type=EpcExternalPartReference</eml:ContentType></eml:HdfProxy>",
+            "<eml:Parent><eml:QualifiedType>resqml20.LocalDepth3dCrs</eml:QualifiedType></eml:Parent>",
+            "<eml:Other><eml:QualifiedType>eml20.EpcExternalPartReference</eml:QualifiedType></eml:Other>",
+            "</resqml:obj_PointSetRepresentation>"
+        );
+        assert_eq!(strip_in_xml(before).as_deref(), Some(after));
+        // Nothing to remove is `None`, and once removed there is none left.
+        assert_eq!(strip_in_xml(after), None);
+        assert_eq!(
+            strip_obj_prefix(before.as_bytes(), WriteFormat::Xml),
+            Some(after.as_bytes().to_vec())
+        );
+    }
+
+    /// **A 2.2 / 2.3 target is never rewritten**, nor an attribute (what
+    /// `[Content_Types].xml` uses), nor a value of another shape.
+    #[test]
+    fn a_target_of_2_2_or_2_3_and_an_attribute_are_never_rewritten() {
+        for untouched in [
+            "<a><eml:QualifiedType>eml23.PropertyKind</eml:QualifiedType></a>",
+            "<a><eml:QualifiedType>resqml22.obj_X</eml:QualifiedType></a>",
+            "<a><eml:ContentType>application/x-resqml+xml;version=2.2;type=obj_X</eml:ContentType></a>",
+            "<a><eml:ContentType>application/x-eml+xml;version=2.3;type=obj_X</eml:ContentType></a>",
+            // Another shape: text around it, a second word, nothing after the prefix.
+            "<a><eml:QualifiedType> resqml20.obj_X</eml:QualifiedType></a>",
+            "<a><eml:QualifiedType>resqml20.obj_X Y</eml:QualifiedType></a>",
+            "<a><eml:QualifiedType>resqml20.obj_</eml:QualifiedType></a>",
+            "<a><eml:QualifiedType>witsml20.obj_X</eml:QualifiedType></a>",
+            // The package's own list of parts: an attribute, not an element.
+            "<Types><Override PartName=\"/a.xml\" ContentType=\"application/x-resqml+xml;version=2.0;type=obj_X\"/></Types>",
+            // A root element's name and an `xsi:type`.
+            "<resqml:obj_X xsi:type=\"eml20:obj_Y\"></resqml:obj_X>",
+            // A comment and a processing instruction are not elements.
+            "<?xml version=\"1.0\"?><!-- resqml20.obj_X -->",
+        ] {
+            assert_eq!(strip_in_xml(untouched), None, "{untouched}");
+        }
+    }
+
+    /// The same two spellings in JSON Energistics, by key: the `$type` of an
+    /// object and the 2.2 / 2.3 values stay.
+    #[test]
+    fn the_prefix_goes_from_the_two_spellings_in_json_too() {
+        let before = concat!(
+            "{\"$type\":\"resqml20.obj_PointSetRepresentation\",",
+            "\"LocalCrs\":{\"ContentType\":\"application/x-resqml+xml;version=2.0;type=obj_LocalDepth3dCrs\",\"Title\":\"resqml20.obj_T\"},",
+            "\"Parent\":{\"QualifiedType\" : \"eml20.obj_EpcExternalPartReference\"},",
+            "\"Kind\":{\"QualifiedType\":\"eml23.PropertyKind\"},",
+            "\"Next\":{\"QualifiedType\":\"resqml22.obj_X\"}}"
+        );
+        let after = concat!(
+            "{\"$type\":\"resqml20.obj_PointSetRepresentation\",",
+            "\"LocalCrs\":{\"ContentType\":\"application/x-resqml+xml;version=2.0;type=LocalDepth3dCrs\",\"Title\":\"resqml20.obj_T\"},",
+            "\"Parent\":{\"QualifiedType\" : \"eml20.EpcExternalPartReference\"},",
+            "\"Kind\":{\"QualifiedType\":\"eml23.PropertyKind\"},",
+            "\"Next\":{\"QualifiedType\":\"resqml22.obj_X\"}}"
+        );
+        assert_eq!(strip_in_json(before).as_deref(), Some(after));
+        assert_eq!(strip_in_json(after), None);
+        // A key that is not followed by a string is left alone, and the scan goes on.
+        assert_eq!(
+            strip_in_json("{\"ContentType\":null,\"QualifiedType\":\"eml20.obj_X\"}").as_deref(),
+            Some("{\"ContentType\":null,\"QualifiedType\":\"eml20.X\"}")
+        );
+    }
+
+    /// What the server counts missing, from its words: only the "missing
+    /// reference" refusals carry one.
+    #[test]
+    fn the_count_of_missing_references_comes_from_the_words() {
+        assert_eq!(missing_count("3 Missing reference(s)"), Some(3));
+        assert_eq!(missing_count("2 Orphan reference(s)"), None);
+        assert_eq!(missing_count("the store gave no reason"), None);
     }
 }

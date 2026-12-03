@@ -335,6 +335,14 @@ fn report_into_py<'py>(py: Python<'py>, report: &PushReport) -> PyResult<Bound<'
         reopened.append(row)?;
     }
     out.set_item("reopened", reopened)?;
+    let warnings = PyList::empty(py);
+    for (name, message) in &report.warnings {
+        let row = PyDict::new(py);
+        row.set_item("name", name)?;
+        row.set_item("message", message)?;
+        warnings.append(row)?;
+    }
+    out.set_item("warnings", warnings)?;
     Ok(out)
 }
 
@@ -705,7 +713,7 @@ impl PySession {
     /// report as its `report` attribute) when the push did not go through in
     /// full. Needs a session opened with `writing=True`. The keywords are
     /// `push_epc`'s.
-    #[pyo3(signature = (dataspace, objects, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false))]
+    #[pyo3(signature = (dataspace, objects, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false))]
     #[allow(clippy::too_many_arguments)]
     fn put_objects<'py>(
         &self,
@@ -725,6 +733,7 @@ impl PySession {
         reconnect: u32,
         reconnect_pause: Option<f64>,
         resume_session: bool,
+        strip_obj_prefix_fallback: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let texts = objects
             .iter()
@@ -741,6 +750,7 @@ impl PySession {
             journal,
             split: parse_split(split.as_deref()).map_err(failed)?,
             split_limit,
+            strip_obj_prefix_fallback,
             reconnect,
             reconnect_pause: pause_of(reconnect_pause).map_err(failed)?,
             resume_session,
@@ -778,6 +788,17 @@ impl PySession {
     /// The report's `reopened` says, for each new session, whether it was
     /// `resumed`, and why a resume was `refused`.
     ///
+    /// `strip_obj_prefix_fallback` is for a Reservoir DDMS that stores RESQML
+    /// 2.0.1 without the `obj_` prefix (open-etp-server at M26) and refuses a
+    /// reference that keeps it as missing: after a commit refused for missing
+    /// references that the references leaving the package do not explain, the
+    /// island is sent again, once, with the prefix removed from an EML 2.0
+    /// `ContentType` (`type=obj_X`) and from a `resqml20.obj_X` / `eml20.obj_X`
+    /// `QualifiedType`, nothing else; if the count does not go down the
+    /// original references are put back (`--strip-obj-prefix-fallback`, off by
+    /// default). The report's `warnings` says it, `[{"name": "obj_prefix_fallback",
+    /// "message"}]`.
+    ///
     /// The report's `refusals` lists each object or array the store refused,
     /// `{"uri", "array", "code", "message", "cause"}`, `code` the ETP error
     /// code. `stopped` says why the push stopped in a sentence; `stop` says
@@ -796,7 +817,7 @@ impl PySession {
     /// `dangling` pairs leaving the stopped island: this side's deduction,
     /// empty when the server named them (`cause["named"]`). `plan_push` says beforehand which islands
     /// a push sends.
-    #[pyo3(signature = (path, dataspace, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false))]
+    #[pyo3(signature = (path, dataspace, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false))]
     #[allow(clippy::too_many_arguments)]
     fn push_epc<'py>(
         &self,
@@ -816,6 +837,7 @@ impl PySession {
         reconnect: u32,
         reconnect_pause: Option<f64>,
         resume_session: bool,
+        strip_obj_prefix_fallback: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let choices = PushChoices {
             objects: objects_per_island,
@@ -828,6 +850,7 @@ impl PySession {
             journal,
             split: parse_split(split.as_deref()).map_err(failed)?,
             split_limit,
+            strip_obj_prefix_fallback,
             reconnect,
             reconnect_pause: pause_of(reconnect_pause).map_err(failed)?,
             resume_session,

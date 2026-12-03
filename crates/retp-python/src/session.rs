@@ -700,6 +700,9 @@ pub struct PushReport {
     /// (`energyml_etp_store::push::Report::reopened`): resumed, or a new
     /// session with why the resume did not serve, when one was asked.
     pub reopened: Vec<Came>,
+    /// What the push did on its own, `(name, message)`: the `obj_` fallback
+    /// is `obj_prefix_fallback` (`energyml_etp_store::push::Report::warnings`).
+    pub warnings: Vec<(String, String)>,
 }
 
 impl PushReport {
@@ -757,6 +760,11 @@ impl PushReport {
             splits: report.splits,
             reconnections: report.reconnections,
             reopened: report.reopened,
+            warnings: report
+                .warnings
+                .into_iter()
+                .map(|warning| (warning.name.to_string(), warning.message))
+                .collect(),
         }
     }
 }
@@ -1505,6 +1513,12 @@ pub struct PushChoices {
     /// How many times the pieces of one island may be split again
     /// (`--split-limit`); the library's default when `None`.
     pub split_limit: Option<u32>,
+    /// For a Reservoir DDMS that stores RESQML 2.0.1 without the `obj_`
+    /// prefix (open-etp-server at M26): send an island again, once, with the
+    /// prefix removed from the references that keep it, after a commit
+    /// refused for missing references that the references leaving the package
+    /// do not explain (`--strip-obj-prefix-fallback`). Off by default.
+    pub strip_obj_prefix_fallback: bool,
     /// Open a new session at most this many times in a row when the
     /// connection falls (`--reconnect`); 0 stops at the fall.
     pub reconnect: u32,
@@ -1591,6 +1605,7 @@ impl PushChoices {
             journal: self.journal.as_deref(),
             split: self.split,
             split_limit: self.split_limit.unwrap_or(default.split_limit),
+            strip_obj_prefix_fallback: self.strip_obj_prefix_fallback,
         }
     }
 

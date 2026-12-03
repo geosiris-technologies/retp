@@ -118,12 +118,34 @@ pub struct Served {
     /// parent is the dictionary's root - a reference leaving the source
     /// **towards the official dictionary**, the case a push may resolve.
     pub with_kind: bool,
+    /// Also serve [`KIND22`], an eml 2.3 object that names a 2.0.1 object by a
+    /// `QualifiedType` keeping the `obj_` prefix.
+    pub with_dor22: bool,
 }
 
 /// The uuid of a `PropertyKind` the source holds.
 pub const KIND: &str = "dd000000-0000-4000-8000-000000000004";
 /// The dictionary's root kind, *property* - every kind's ancestor.
 pub const DICTIONARY_ROOT: &str = "a48c9c25-1e3a-43c8-be6a-044224cc69cb";
+
+/// The uuid of an eml 2.3 object that names a RESQML 2.0.1 object by its
+/// `QualifiedType` (`resqml20.obj_LocalDepth3dCrs`), the second spelling of a
+/// reference that keeps the `obj_` prefix.
+pub const KIND22: &str = "ee000000-0000-4000-8000-000000000005";
+
+/// An eml 2.3 `PropertyKind` whose `Parent` is, for the test's sake only, the
+/// source's CRS: a fabricated shape that puts a 2.0.1 `QualifiedType` into an
+/// eml 2.3 object, which the registry reads and writes back as it is.
+pub fn kind22_xml() -> String {
+    format!(
+        "<eml:PropertyKind xmlns:eml=\"http://www.energistics.org/energyml/data/commonv2\" schemaVersion=\"2.3\" uuid=\"{KIND22}\">\
+<eml:Citation><eml:Title>a kind that names a 2.0.1 object</eml:Title><eml:Originator>test</eml:Originator>\
+<eml:Creation>2026-08-02T00:00:00Z</eml:Creation><eml:Format>test</eml:Format></eml:Citation>\
+<eml:IsAbstract>false</eml:IsAbstract><eml:QuantityClass>unitless</eml:QuantityClass>\
+<eml:Parent><eml:Uuid>{CRS}</eml:Uuid><eml:QualifiedType>resqml20.obj_LocalDepth3dCrs</eml:QualifiedType><eml:Title>a local depth CRS</eml:Title></eml:Parent>\
+</eml:PropertyKind>"
+    )
+}
 
 /// The source's own kind: parented on the dictionary's root, which the source
 /// does not hold.
@@ -150,6 +172,14 @@ impl Handler for Served {
         let mut model = model();
         if self.with_kind {
             model.push(("eml23.PropertyKind", KIND, "a kind of ours", kind_xml()));
+        }
+        if self.with_dor22 {
+            model.push((
+                "eml23.PropertyKind",
+                KIND22,
+                "a kind that names a 2.0.1 object",
+                kind22_xml(),
+            ));
         }
         match message {
             Message::GetDataspaces(_) => {
@@ -330,6 +360,27 @@ pub fn store_with_all(
     hide: Option<&'static str>,
     with_kind: bool,
 ) -> EtpStore<MemoryTransport, ManualClock> {
+    store_with_extras(protocols, spelling, hide, with_kind, false)
+}
+
+/// The model plus [`KIND22`]: an eml 2.3 object whose reference to a 2.0.1
+/// object keeps the `obj_` prefix.
+pub fn store_with_dor22() -> EtpStore<MemoryTransport, ManualClock> {
+    store_with_extras(&[3, 4, 9, 24], Spelling::Energistics, None, false, true)
+}
+
+/// The model plus [`KIND`] and [`KIND22`].
+pub fn store_with_both_kinds() -> EtpStore<MemoryTransport, ManualClock> {
+    store_with_extras(&[3, 4, 9, 24], Spelling::Energistics, None, true, true)
+}
+
+pub fn store_with_extras(
+    protocols: &[i32],
+    spelling: Spelling,
+    hide: Option<&'static str>,
+    with_kind: bool,
+    with_dor22: bool,
+) -> EtpStore<MemoryTransport, ManualClock> {
     let mut offer = Offer::new("a test server", "0.1", Uuid([2; 16]));
     offer.data_objects = ["resqml20.*", "eml20.*", "eml23.*"]
         .iter()
@@ -346,6 +397,7 @@ pub fn store_with_all(
                 spelling,
                 hide,
                 with_kind,
+                with_dor22,
             }) as Box<dyn Handler>
         })
         .collect();

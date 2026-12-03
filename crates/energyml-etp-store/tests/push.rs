@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use energyml_etp_store::push::{
-    Budget, Cause, NamedReference, NoPlan, Options, Progress, SkipReason, Split, Stop, StopKind, WellKnown,
-    WriteFormat, chosen, dry_run, islands, push, push_resumable, reconnecting,
+    Budget, Cause, NamedReference, NoPlan, OBJ_PREFIX_FALLBACK, Options, Progress, SkipReason, Split, Stop,
+    StopKind, WellKnown, WriteFormat, chosen, dry_run, islands, push, push_resumable, reconnecting,
 };
 use retp_avro::{Avro, EtpMessage, Reader, Role};
 use retp_client::memory::{ManualClock, MemoryTransport};
@@ -103,6 +103,45 @@ struct Log {
     /// connection falls on included, and the session's own (`RequestSession`
     /// is `(0, 1)`, OSDU's `ResumeSession` `(2400, 1)`).
     sent: Vec<(i32, i32)>,
+    /// Behave as an OSDU Reservoir DDMS at M26 does: it stores RESQML 2.0.1
+    /// without the `obj_` prefix and resolves the references of a commit as
+    /// they are written, so a commit is refused, `"{n} Missing reference(s)"`,
+    /// for each reference the transaction's objects still write with it - an
+    /// EML 2.0 `ContentType` `;version=2.0;type=obj_X`, a `QualifiedType`
+    /// `resqml20.obj_X` or `eml20.obj_X` - plus `m26_extra`.
+    m26: bool,
+    /// With `m26`: references counted missing whatever the objects hold.
+    m26_extra: u64,
+    /// Where the transaction now open began in `objects`.
+    transaction_from: usize,
+    /// Refuse the commit of any transaction that wrote an object whose URI
+    /// holds this uuid, with these words, whatever the objects hold - a store
+    /// that no rewriting of references can help.
+    refuse_commit_with: Option<(&'static str, &'static str)>,
+}
+
+impl Log {
+    /// The words a commit is refused with for what the open transaction
+    /// wrote (`m26`, `refuse_commit_with`), when it is.
+    fn transaction_refusal(&self) -> Option<String> {
+        let written = &self.objects[self.transaction_from..];
+        if let Some((uuid, words)) = self.refuse_commit_with
+            && written.iter().any(|(uri, _)| uri.contains(uuid))
+        {
+            return Some(words.to_string());
+        }
+        if !self.m26 {
+            return None;
+        }
+        let mut count = self.m26_extra;
+        for (_, data) in written {
+            let text = String::from_utf8_lossy(data);
+            count += (text.matches(";version=2.0;type=obj_").count()
+                + text.matches("resqml20.obj_").count()
+                + text.matches("eml20.obj_").count()) as u64;
+        }
+        (count > 0).then(|| format!("{count} Missing reference(s)"))
+    }
 }
 
 /// A store that takes writes and remembers them - the destination.
@@ -144,6 +183,7 @@ impl Handler for Receiving {
                     return Ok(Handled::Answered);
                 }
                 log.open_transaction = true;
+                log.transaction_from = log.objects.len();
                 log.transactions.push("start");
                 let response = StartTransactionResponse {
                     transaction_uuid: Uuid([9; 16]),
@@ -163,13 +203,15 @@ impl Handler for Receiving {
                     }
                     _ => None,
                 };
+                let refused: Option<String> =
+                    refused.map(str::to_string).or_else(|| log.transaction_refusal());
                 // A refused commit leaves the transaction open on a sticky
                 // store; any other commit ends it.
                 log.open_transaction = log.sticky_transactions && refused.is_some();
                 let response = CommitTransactionResponse {
                     transaction_uuid: request.transaction_uuid,
                     successful: refused.is_none(),
-                    failure_reason: refused.unwrap_or("").to_string(),
+                    failure_reason: refused.unwrap_or_default(),
                 };
                 let out = responder.wire().respond(delivery, &response).unwrap();
                 responder.send(out);
@@ -2604,4 +2646,277 @@ fn a_timeout_is_told_from_a_lost_connection() {
     assert_eq!(diagnosis.kind, StopKind::Failed, "{:?}", report.stopped);
     assert_eq!(diagnosis.kind.name(), "failed");
     assert_eq!(diagnosis.cause, None);
+}
+
+// ---------------------------------------------------------------------------
+// The opt-in fallback for references that keep the `obj_` prefix (a Reservoir
+// DDMS at M26 stores RESQML 2.0.1 without it). Remove with the option, once
+// the deployments are past M28.
+// ---------------------------------------------------------------------------
+
+/// A store that behaves as M26 does (`Log::m26`), counting `extra` references
+/// missing whatever the objects hold.
+fn m26(extra: u64) -> Log {
+    Log {
+        m26: true,
+        m26_extra: extra,
+        sticky_transactions: true,
+        ..Log::default()
+    }
+}
+
+/// What the store received of an object, each time it was sent, as text.
+fn received_of(log: &Log, uuid: &str) -> Vec<String> {
+    log.objects
+        .iter()
+        .filter(|(uri, _)| uri.contains(uuid))
+        .map(|(_, data)| String::from_utf8_lossy(data).into_owned())
+        .collect()
+}
+
+/// The source's own URIs of the objects with these uuids.
+fn uris_of(
+    source: &energyml_etp_store::EtpStore<MemoryTransport, ManualClock>,
+    uuids: &[&str],
+) -> Vec<String> {
+    let listed = block(energyml_storage::storage::EnergymlStorage::resources(source)).unwrap();
+    listed
+        .iter()
+        .filter(|one| uuids.iter().any(|uuid| one.uuid.eq_ignore_ascii_case(uuid)))
+        .map(|one| one.uri.clone())
+        .collect()
+}
+
+fn count_of(log: &Log, step: &str) -> usize {
+    log.transactions.iter().filter(|one| **one == step).count()
+}
+
+/// **Without the option, a reference that keeps the prefix is refused as
+/// missing, and the push does not try anything else.** The point set's two
+/// `ContentType` references name `obj_` objects the store holds without it.
+#[test]
+fn without_the_fallback_a_prefixed_reference_is_refused_as_missing() {
+    let source = store();
+    let (mut client, log) = receiving_with(m26(0));
+    let report = block(push(&mut client, &source, "there", &Options::default(), |_| {})).unwrap();
+    assert_eq!(report.sent, 1, "{:?}", report.stopped);
+    let diagnosis = report.diagnosis().expect("a stop");
+    assert_eq!(diagnosis.island, 1);
+    match diagnosis.cause {
+        Some(Cause::MissingReference { count, .. }) => assert_eq!(count, 2),
+        other => panic!("{other:?}"),
+    }
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let log = log.lock().unwrap();
+    assert_eq!(received_of(&log, POINTS).len(), 1, "sent once: no second round");
+    assert_eq!(count_of(&log, "commit"), 2);
+}
+
+/// **With the option, the EML 2.0 `ContentType` form goes through**, and the
+/// rewrite is narrow: the object sent again is the first one with its two
+/// `;type=obj_` turned into `;type=`, byte for byte nothing else. It is said.
+#[test]
+fn the_fallback_lets_a_content_type_reference_through() {
+    let source = store();
+    let (mut client, log) = receiving_with(m26(0));
+    let options = Options {
+        strip_obj_prefix_fallback: true,
+        ..Default::default()
+    };
+    let report = block(push(&mut client, &source, "there", &options, |_| {})).unwrap();
+    assert!(report.stopped.is_none(), "{:?}", report.stopped);
+    assert_eq!(report.sent, 2);
+    let names: Vec<&str> = report.warnings.iter().map(|one| one.name).collect();
+    assert_eq!(
+        names,
+        [OBJ_PREFIX_FALLBACK, OBJ_PREFIX_FALLBACK],
+        "{:?}",
+        report.warnings
+    );
+    let log = log.lock().unwrap();
+    let sent = received_of(&log, POINTS);
+    assert_eq!(sent.len(), 2, "refused once, sent again once");
+    assert!(sent[0].contains(";type=obj_"), "{}", sent[0]);
+    assert!(!sent[1].contains(";type=obj_"), "{}", sent[1]);
+    assert_eq!(
+        sent[1],
+        sent[0].replace(";type=obj_", ";type="),
+        "nothing else changed"
+    );
+    assert_eq!(count_of(&log, "commit"), 3);
+    assert_eq!(
+        count_of(&log, "rollback"),
+        1,
+        "the refused transaction is closed first"
+    );
+}
+
+/// **With the option, the `QualifiedType` form goes through too**: an eml 2.3
+/// object naming a 2.0.1 object as `resqml20.obj_X`. Only that object and the
+/// CRS are pushed, so nothing else can be what the store refuses.
+#[test]
+fn the_fallback_lets_a_qualified_type_reference_through() {
+    let source = store_with_dor22();
+    let only = uris_of(&source, &[CRS, KIND22]);
+    assert_eq!(only.len(), 2, "{only:?}");
+    let (mut client, log) = receiving_with(m26(0));
+    let options = Options {
+        only: Some(only.as_slice()),
+        strip_obj_prefix_fallback: true,
+        ..Default::default()
+    };
+    let report = block(push(&mut client, &source, "there", &options, |_| {})).unwrap();
+    assert!(report.stopped.is_none(), "{:?}", report.stopped);
+    assert_eq!(report.sent, 1);
+    assert_eq!(report.warnings.len(), 2, "{:?}", report.warnings);
+    let log = log.lock().unwrap();
+    let sent = received_of(&log, KIND22);
+    assert_eq!(sent.len(), 2, "refused once, sent again once");
+    assert!(sent[0].contains("resqml20.obj_LocalDepth3dCrs"), "{}", sent[0]);
+    assert_eq!(
+        sent[1],
+        sent[0].replace("resqml20.obj_", "resqml20."),
+        "nothing else changed"
+    );
+    let crs = received_of(&log, CRS);
+    assert_eq!(
+        crs[0], crs[1],
+        "an object that holds no such reference is not touched"
+    );
+}
+
+/// **Once it works, what is left to send is rewritten at once**, both forms:
+/// the first island is refused for the `QualifiedType`, and the point set that
+/// follows leaves already rewritten - sent once, without a second refusal.
+#[test]
+fn once_it_works_what_is_left_to_send_is_rewritten_at_once() {
+    let source = store_with_dor22();
+    let (mut client, log) = receiving_with(m26(0));
+    let options = Options {
+        strip_obj_prefix_fallback: true,
+        ..Default::default()
+    };
+    let report = block(push(&mut client, &source, "there", &options, |_| {})).unwrap();
+    assert!(report.stopped.is_none(), "{:?}", report.stopped);
+    assert_eq!(report.sent, 2);
+    let log = log.lock().unwrap();
+    let points = received_of(&log, POINTS);
+    assert_eq!(points.len(), 1, "sent once, already rewritten");
+    assert!(!points[0].contains(";type=obj_"), "{}", points[0]);
+    assert!(points[0].contains(";type=LocalDepth3dCrs"), "{}", points[0]);
+    assert_eq!(count_of(&log, "commit"), 3, "one refusal in all");
+    assert_eq!(count_of(&log, "rollback"), 1);
+}
+
+/// **A fallback that lowers nothing is reverted**: the store counts the same
+/// missing reference after the rewrite, so the original references are put
+/// back - the island that is then split goes out with them, as the first
+/// time - and the refusal reported is the first one. Said.
+#[test]
+fn a_fallback_that_lowers_nothing_is_reverted() {
+    let source = store_with_dor22();
+    let (mut client, log) = receiving_with(Log {
+        refuse_commit_with: Some((KIND22, "1 Missing reference(s)")),
+        sticky_transactions: true,
+        ..Log::default()
+    });
+    let options = Options {
+        strip_obj_prefix_fallback: true,
+        split: Split::Halve,
+        ..Default::default()
+    };
+    let report = block(push(&mut client, &source, "there", &options, |_| {})).unwrap();
+    let stopped = report.stopped.as_ref().expect("the push stopped");
+    assert_eq!(
+        stopped.said.as_ref().map(|said| said.message.as_str()),
+        Some("1 Missing reference(s)")
+    );
+    let names: Vec<&str> = report.warnings.iter().map(|one| one.name).collect();
+    assert_eq!(
+        names,
+        [OBJ_PREFIX_FALLBACK, OBJ_PREFIX_FALLBACK],
+        "{:?}",
+        report.warnings
+    );
+    assert!(
+        report.warnings[1].message.contains("put back"),
+        "{}",
+        report.warnings[1].message
+    );
+    let log = log.lock().unwrap();
+    let sent = received_of(&log, KIND22);
+    assert_eq!(sent.len(), 3, "first time, rewritten, then split and put back");
+    assert!(sent[0].contains("resqml20.obj_"), "{}", sent[0]);
+    assert!(!sent[1].contains("resqml20.obj_"), "{}", sent[1]);
+    assert_eq!(sent[2], sent[0], "the original references are back");
+    assert!(
+        received_of(&log, POINTS).is_empty(),
+        "the push stopped before the point set"
+    );
+}
+
+/// **A 2.2 / 2.3 target is never rewritten, and a count that goes down keeps
+/// the rewrite.** The source also holds a kind whose parent is an eml 2.3
+/// object the source does not hold: that reference is not touched, while the
+/// 2.0.1 one in the other kind is. The store counts one more reference missing
+/// whatever is sent, so the commit is refused again, with a count that went
+/// down from two to one.
+#[test]
+fn a_2_3_target_is_never_rewritten_and_a_lower_count_keeps_the_rewrite() {
+    let source = store_with_both_kinds();
+    let (mut client, log) = receiving_with(m26(1));
+    let options = Options {
+        strip_obj_prefix_fallback: true,
+        ..Default::default()
+    };
+    let report = block(push(&mut client, &source, "there", &options, |_| {})).unwrap();
+    assert_eq!(report.dangling.len(), 1, "{:?}", report.dangling);
+    let diagnosis = report.diagnosis().expect("a stop");
+    match diagnosis.cause {
+        Some(Cause::MissingReference { count, .. }) => assert_eq!(count, 1),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(report.warnings.len(), 2, "{:?}", report.warnings);
+    assert!(
+        report.warnings[1].message.contains("kept"),
+        "{}",
+        report.warnings[1].message
+    );
+    let log = log.lock().unwrap();
+    let kind = received_of(&log, KIND);
+    assert_eq!(kind.len(), 2);
+    assert!(kind[0].contains("eml23.PropertyKind"), "{}", kind[0]);
+    assert_eq!(kind[0], kind[1], "a 2.3 target is left as it is");
+    let named = received_of(&log, KIND22);
+    assert!(named[0].contains("resqml20.obj_"), "{}", named[0]);
+    assert!(!named[1].contains("resqml20.obj_"), "{}", named[1]);
+}
+
+/// **References that leave the package explain a refusal, and then nothing is
+/// rewritten**: only the point set is pushed, its two references leave the
+/// package, and the store counts two missing - which they account for, even
+/// though the point set does keep the prefix.
+#[test]
+fn references_leaving_the_package_are_not_met_with_the_fallback() {
+    let source = store();
+    let only = uris_of(&source, &[POINTS]);
+    let (mut client, log) = receiving_with(m26(0));
+    let options = Options {
+        only: Some(only.as_slice()),
+        strip_obj_prefix_fallback: true,
+        ..Default::default()
+    };
+    let report = block(push(&mut client, &source, "there", &options, |_| {})).unwrap();
+    assert_eq!(report.dangling.len(), 2, "{:?}", report.dangling);
+    let diagnosis = report.diagnosis().expect("a stop");
+    match diagnosis.cause {
+        Some(Cause::MissingReference { count, .. }) => assert_eq!(count, 2),
+        other => panic!("{other:?}"),
+    }
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(
+        received_of(&log.lock().unwrap(), POINTS).len(),
+        1,
+        "no second round"
+    );
 }

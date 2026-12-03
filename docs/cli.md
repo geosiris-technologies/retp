@@ -310,6 +310,23 @@ does not state, and which is wrong when a RESQML 2.0.1 reference names an object
 of the package under `obj_` and the server stores it without. Other words get no
 cause line.
 
+`--strip-obj-prefix-fallback` is the way round that last case, for a Reservoir
+DDMS at milestone M26, which stores RESQML 2.0.1 without `obj_`
+(`resqml20.MdDatum`) and resolves the references of a commit as written, so
+that a reference keeping the prefix is refused as missing. It covers an EML 2.0
+`ContentType` (`...;version=2.0;type=obj_X`) and the `QualifiedType` a RESQML
+2.2 / EML 2.3 object gives a 2.0.1 target (`resqml20.obj_X`, `eml20.obj_X`).
+Off by default. After a commit refused for missing references that the
+references leaving the package do not explain, and only when the objects still
+to send hold such references, the island is sent again, **once**, with the
+prefix removed from exactly those two spellings: never `[Content_Types].xml`, a
+root element name, an `xsi:type` or a 2.2 / 2.3 target. If the count of missing
+references does not go down, the original references are put back and the first
+refusal is the one reported. A `warning: obj_prefix_fallback:` line says what was
+done, whatever the outcome. open-etp-server returned to `obj_` at milestone M28
+(no tagged release has it yet); the flag goes once the deployments are past it.
+`--plan` ignores it.
+
 The stop line carries the ETP error code when the store gave one: a transaction
 the store would not open because it answered with an exception reads `stopped
 at island 2: refused (ETP error 8): the transaction would not open: ...`. When

@@ -53,6 +53,15 @@ fn the_push_words_are_the_librarys_options() {
     assert!(!options.skip_present && options.journal.is_none());
     assert_eq!(options.split, default.split);
     assert_eq!(options.split_limit, default.split_limit);
+    assert!(
+        !options.strip_obj_prefix_fallback,
+        "the obj_ fallback is off unless asked"
+    );
+    let stripping = PushChoices {
+        strip_obj_prefix_fallback: true,
+        ..PushChoices::default()
+    };
+    assert!(stripping.options(&registry, None).strip_obj_prefix_fallback);
     assert_eq!(plain.reconnect, 0, "no reconnection unless asked");
 
     let asked = PushChoices {

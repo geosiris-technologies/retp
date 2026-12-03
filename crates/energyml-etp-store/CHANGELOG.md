@@ -7,11 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.1](https://github.com/geosiris-technologies/retp/compare/energyml-etp-store-v0.4.0...energyml-etp-store-v0.4.1) - 2026-12-03
+## [0.5.0](https://github.com/geosiris-technologies/retp/compare/energyml-etp-store-v0.4.0...energyml-etp-store-v0.5.0) - 2026-12-03
 
 ### Added
 
 - *(push)* opt-in fallback for references that keep the obj_ prefix
+- *(push)* [**breaking**] `push::Options` gains the public field `strip_obj_prefix_fallback` (off by default): an `Options` written field by field must name it, or end with `..Options::default()`
 
 ### Other
 

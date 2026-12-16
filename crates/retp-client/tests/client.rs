@@ -61,6 +61,9 @@ use retp_types::protocol::transaction::{
     CommitTransactionResponse, RollbackTransactionResponse, StartTransactionResponse,
 };
 
+/// GrowingObject (6): its own store double, in `tests/growing/mod.rs`.
+mod growing;
+
 const S: i64 = 1_000_000;
 const T0: i64 = 1_760_000_000 * S;
 /// The one object the fake store holds, and one it does not.

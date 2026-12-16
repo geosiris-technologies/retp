@@ -52,6 +52,10 @@ impl Clock for ManualClock {
 
 type Predicate = Box<dyn Fn(&[u8]) -> bool + Send>;
 
+/// What a server says on its own between two messages of the client: the
+/// bytes of each message, written on the server's connection.
+type Pusher = Box<dyn FnMut(&mut Connection) -> Vec<Vec<u8>> + Send>;
+
 /// A transport to a server [`Connection`] held in memory.
 pub struct MemoryTransport {
     server: Connection,
@@ -63,6 +67,7 @@ pub struct MemoryTransport {
     started: i64,
     patience: Duration,
     lost: Option<RequestSession>,
+    pushes: Option<Pusher>,
 }
 
 impl MemoryTransport {
@@ -79,6 +84,7 @@ impl MemoryTransport {
             started,
             patience: Duration::from_secs(3600),
             lost: None,
+            pushes: None,
         }
     }
 
@@ -119,6 +125,17 @@ impl MemoryTransport {
         self
     }
 
+    /// What the server says on its own, asked each time the client listens
+    /// and nothing is waiting: `pusher` writes its messages on the server's
+    /// connection (`Connection::notify`) and gives their bytes. What another
+    /// session's write makes a store send - a notification to this session's
+    /// subscriptions - arrives this way, as a real server's does, between
+    /// two requests of this client.
+    pub fn pushing(mut self, pusher: impl FnMut(&mut Connection) -> Vec<Vec<u8>> + Send + 'static) -> Self {
+        self.pushes = Some(Box::new(pusher));
+        self
+    }
+
     /// How long, by its clock, it waits before giving up on a client that
     /// waits for nothing (an hour by default).
     pub fn patience(mut self, patience: Duration) -> Self {
@@ -152,6 +169,13 @@ impl Transport for MemoryTransport {
         }
         if let Some(message) = self.to_client.pop_front() {
             return Ok(Some(message));
+        }
+        if let Some(pusher) = self.pushes.as_mut() {
+            let pushed = pusher(&mut self.server);
+            if !pushed.is_empty() {
+                self.to_client.extend(pushed);
+                return Ok(self.to_client.pop_front());
+            }
         }
         self.clock.advance(wait);
         if self.clock.now() - self.started > self.patience.as_micros() as i64 {

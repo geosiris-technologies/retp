@@ -488,6 +488,18 @@ impl Handler for Store {
                         reply.answered(key.clone()).unwrap();
                         continue;
                     }
+                    // One object refused by name among others: the refusal
+                    // must come back under that object's URI, whatever its
+                    // place in the request.
+                    if object.resource.uri.contains("refused") {
+                        reply
+                            .failed(
+                                key.clone(),
+                                &EtpError::EREQUEST_DENIED.with_detail(object.resource.uri.clone()),
+                            )
+                            .unwrap();
+                        continue;
+                    }
                     if let Some(why) = self.read_only {
                         // §3.1.1.2 §4: the store *should* say why, and what it
                         // says is the only thing the person can act on.
@@ -4098,6 +4110,87 @@ fn a_key_the_store_never_mentioned_is_said_rather_than_left_out() {
     assert!(answers[WRITTEN].is_ok(), "{answers:?}");
     let unknown = answers[ignored].as_ref().unwrap_err();
     assert!(unknown.message.contains("answered nothing"), "{unknown:?}");
+}
+
+/// **Twelve objects in one call, and each answer under its own URI.** The
+/// keys of an ETP map request are `"1"`, `"2"`, ... (§3.7.3), and a map
+/// sorts them as text: `"10"` comes before `"2"`. A request built by zipping
+/// those sorted keys with the objects sends the second object under key
+/// `"10"`, which the labels give to the tenth URI - and the store's refusal
+/// of the second object comes back under the tenth's URI.
+///
+/// Break: in `put_data_objects` (`operations.rs`), build `data_objects` as
+/// `labels.keys().cloned().zip(objects.iter().cloned()).collect()` again -
+/// the refusal then lands on `(...09)` and `(...01)` reads as written.
+#[test]
+fn twelve_objects_keep_each_their_own_answer() {
+    let mut client = open_writing(None);
+    let uri = |i: usize| {
+        if i == 1 {
+            "eml:///dataspace('demo')/resqml20.obj_HorizonInterpretation(refused-01)".to_string()
+        } else {
+            format!("eml:///dataspace('demo')/resqml20.obj_HorizonInterpretation(written-{i:02})")
+        }
+    };
+    let objects: Vec<DataObject> = (0..12)
+        .map(|i| an_object(&uri(i), format!("<v{i}/>").as_bytes()))
+        .collect();
+    let answers = put_data_objects(&mut client, &objects, false).unwrap();
+    assert_eq!(answers.len(), 12, "{answers:?}");
+    for i in 0..12 {
+        let answer = &answers[&uri(i)];
+        if i == 1 {
+            let refused = answer.as_ref().unwrap_err();
+            assert_eq!(refused.code, EtpError::EREQUEST_DENIED.code(), "{refused:?}");
+            // The store names the object it refused: the one asked about.
+            assert!(refused.message.contains("refused-01"), "{refused:?}");
+        } else {
+            assert!(answer.is_ok(), "{}: {answer:?}", uri(i));
+        }
+    }
+    // And what was written under each URI is that object's own bytes.
+    let back = get_data_objects(&mut client, &[uri(9)], "xml").unwrap();
+    assert_eq!(back[&uri(9)].as_ref().unwrap().data, b"<v9/>".to_vec());
+}
+
+/// The same for dataspaces: twelve in one `PutDataspaces`, the second
+/// without the `owners` the store requires, and only it refused.
+///
+/// Break: in `put_dataspaces` (`operations.rs`), build `dataspaces` as
+/// `labels.keys().cloned().zip(dataspaces.iter().cloned()).collect()` -
+/// the refusal then lands on `space-09`.
+#[test]
+fn twelve_dataspaces_keep_each_their_own_answer() {
+    let mut client = open_writing(None);
+    let owners: BTreeMap<String, DataValue> = [(
+        "owners".to_string(),
+        DataValue {
+            item: DataValueItem::ArrayOfString(ArrayOfString {
+                values: vec!["data.default.owners@x.y".into()],
+            }),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let spaces: Vec<Dataspace> = (0..12)
+        .map(|i| Dataspace {
+            uri: format!("eml:///dataspace('space-{i:02}')"),
+            path: format!("space-{i:02}"),
+            custom_data: if i == 1 { BTreeMap::new() } else { owners.clone() },
+            ..Default::default()
+        })
+        .collect();
+    let answers = put_dataspaces(&mut client, &spaces).unwrap();
+    assert_eq!(answers.len(), 12, "{answers:?}");
+    for space in &spaces {
+        let answer = &answers[&space.uri];
+        if space.path == "space-01" {
+            let refused = answer.as_ref().unwrap_err();
+            assert!(refused.message.contains("owners is required"), "{refused:?}");
+        } else {
+            assert!(answer.is_ok(), "{}: {answer:?}", space.uri);
+        }
+    }
 }
 
 /// **Written then read back, and the numbers are the same.** Two paths over

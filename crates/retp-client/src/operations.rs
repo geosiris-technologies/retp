@@ -157,7 +157,7 @@ impl ResourceQuery {
     }
 }
 
-fn terminating(message: &Message) -> Option<ErrorInfo> {
+pub(crate) fn terminating(message: &Message) -> Option<ErrorInfo> {
     match message {
         Message::ProtocolException(exception) => match Exception::from_message(exception).ok()? {
             Exception::Single(error) => Some(error),
@@ -416,7 +416,7 @@ pub mod asynchronous {
     ///
     /// A key the store never mentioned is **said**, never taken for success:
     /// a write whose outcome is unknown is not a write that worked.
-    async fn keyed_answers<K: Caller, R: EtpMessage + Avro, T: Clone>(
+    pub(crate) async fn keyed_answers<K: Caller, R: EtpMessage + Avro, T: Clone>(
         client: &mut K,
         request: &R,
         labels: BTreeMap<String, String>,
@@ -532,11 +532,25 @@ pub mod asynchronous {
     }
 
     /// `1`, `2`, … against what was asked - the keys ETP maps are made of.
-    fn labelled<T>(items: &[T], of: impl Fn(&T) -> String) -> BTreeMap<String, String> {
+    pub(crate) fn labelled<T>(items: &[T], of: impl Fn(&T) -> String) -> BTreeMap<String, String> {
         items
             .iter()
             .enumerate()
             .map(|(i, item)| ((i + 1).to_string(), of(item)))
+            .collect()
+    }
+
+    /// `1`, `2`, ... against each item itself, in the order given - the
+    /// same keys [`labelled`] gives the same items. Built by position, never
+    /// by zipping the keys of a map with the items: the keys sort as text
+    /// (`"10"` before `"2"`), and from the tenth item on a zip files each
+    /// item under another's key, so the store's answer for one comes back
+    /// under the URI of another.
+    pub(crate) fn keyed<T: Clone>(items: &[T]) -> BTreeMap<String, T> {
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, item)| ((i + 1).to_string(), item.clone()))
             .collect()
     }
 
@@ -557,11 +571,18 @@ pub mod asynchronous {
     /// the default 16 MiB even for the REST client, which states nothing and
     /// has no message at all.
     fn object_cap(negotiated: &Negotiated) -> Option<u64> {
+        object_cap_in(negotiated, STORE)
+    }
+
+    /// [`object_cap`] for the objects `protocol` writes - Store (4), or
+    /// GrowingObject (6) for the headers it puts: the protocol's own value
+    /// can only lower the endpoint's (§3.3.2.4).
+    pub(crate) fn object_cap_in(negotiated: &Negotiated, protocol: i32) -> Option<u64> {
         let endpoint = capabilities::smaller_of_two(
             negotiated.ours.long(names::MAX_DATA_OBJECT_SIZE),
             negotiated.theirs.long(names::MAX_DATA_OBJECT_SIZE),
         );
-        let protocol = negotiated.protocols.get(&STORE).and_then(|p| {
+        let protocol = negotiated.protocols.get(&protocol).and_then(|p| {
             capabilities::smaller_of_two(
                 p.ours.long(names::MAX_DATA_OBJECT_SIZE),
                 p.theirs.long(names::MAX_DATA_OBJECT_SIZE),
@@ -668,7 +689,7 @@ pub mod asynchronous {
         }
         let labels = labelled(objects, |object| object.resource.uri.clone());
         let mut request = PutDataObjects {
-            data_objects: labels.keys().cloned().zip(objects.iter().cloned()).collect(),
+            data_objects: keyed(objects),
             prune_contained_objects: prune_contained,
         };
         let piece = piece_size(&negotiated);
@@ -892,7 +913,7 @@ pub mod asynchronous {
     ) -> Result<BTreeMap<String, Result<String, ErrorInfo>>, ClientError> {
         let labels = labelled(dataspaces, |space| space.uri.clone());
         let request = PutDataspaces {
-            dataspaces: labels.keys().cloned().zip(dataspaces.iter().cloned()).collect(),
+            dataspaces: keyed(dataspaces),
         };
         keyed_answers(client, &request, labels, |message, found| {
             if let Message::PutDataspacesResponse(r) = message {

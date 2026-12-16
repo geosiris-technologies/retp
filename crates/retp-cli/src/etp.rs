@@ -50,6 +50,8 @@ mod catalog_cli;
 mod mcp;
 #[path = "notify.rs"]
 mod notify;
+#[path = "parts.rs"]
+mod parts;
 
 type Session = native::Remote;
 
@@ -756,6 +758,55 @@ enum EtpCommand {
         #[command(flatten)]
         args: PushArgs,
     },
+    /// Append parts to a growing data object (GrowingObject, protocol 6):
+    /// rows of a file, of standard input, or of a file followed as it grows,
+    /// sent in batches, each part journaled.
+    PutParts {
+        #[command(flatten)]
+        server: Server,
+        #[command(flatten)]
+        args: parts::PutPartsArgs,
+    },
+    /// The parts of a growing data object: by uid, by index interval, or all;
+    /// or its index (`--metadata`).
+    GetParts {
+        #[command(flatten)]
+        server: Server,
+        #[command(flatten)]
+        args: parts::GetPartsArgs,
+    },
+    /// Delete parts of a growing data object, by uid.
+    DeleteParts {
+        #[command(flatten)]
+        server: Server,
+        #[command(flatten)]
+        args: parts::DeletePartsArgs,
+    },
+    /// Replace an index interval of a growing data object by the parts of a
+    /// file, in one operation (`ReplacePartsByRange`).
+    ReplaceParts {
+        #[command(flatten)]
+        server: Server,
+        #[command(flatten)]
+        args: parts::ReplacePartsArgs,
+    },
+    /// Watch the parts of a growing data object as they change
+    /// (GrowingObjectNotification, protocol 7; StoreNotification, 5, when 7
+    /// is not there).
+    WatchParts {
+        #[command(flatten)]
+        server: Server,
+        #[command(flatten)]
+        args: parts::WatchPartsArgs,
+    },
+    /// The intervals of growing data objects that changed since a time
+    /// (`GetChangeAnnotations`).
+    PartsChanges {
+        #[command(flatten)]
+        server: Server,
+        #[command(flatten)]
+        args: parts::PartsChangesArgs,
+    },
     /// Open one session, then read commands one per line - `dataspaces`,
     /// `resources`, `get`, `supported-types`, `download`, `info`, `ping`,
     /// `verbose`, `reconnect`, `connect`, `exit`. From a terminal, or from a file piped in.
@@ -1124,6 +1175,30 @@ pub fn run(args: EtpArgs) -> Result<ExitCode> {
                 one_shot_writing(&server, |session| push_epc(session, &args))
             }
         }
+        EtpCommand::PutParts { server, args } => {
+            parts::refuse_rest(server.rest)?;
+            one_shot_writing(&server, |session| parts::put(session, &args))
+        }
+        EtpCommand::GetParts { server, args } => {
+            parts::refuse_rest(server.rest)?;
+            one_shot(&server, |session| parts::get(session, &args))
+        }
+        EtpCommand::DeleteParts { server, args } => {
+            parts::refuse_rest(server.rest)?;
+            one_shot_writing(&server, |session| parts::delete(session, &args))
+        }
+        EtpCommand::ReplaceParts { server, args } => {
+            parts::refuse_rest(server.rest)?;
+            one_shot_writing(&server, |session| parts::replace(session, &args))
+        }
+        EtpCommand::WatchParts { server, args } => {
+            parts::refuse_rest(server.rest)?;
+            one_shot(&server, |session| parts::watch(session, &args))
+        }
+        EtpCommand::PartsChanges { server, args } => {
+            parts::refuse_rest(server.rest)?;
+            one_shot(&server, |session| parts::changes(session, &args))
+        }
         EtpCommand::Shell(server) => shell(server, yes),
         EtpCommand::Catalog { command } => catalog_cli::run_catalog(command),
         EtpCommand::Servers { command } => catalog_cli::run_servers(command),
@@ -1149,7 +1224,13 @@ fn server_of(command: &EtpCommand) -> Option<&Server> {
         | EtpCommand::Download { server, .. }
         | EtpCommand::CreateDataspace { server, .. }
         | EtpCommand::DeleteDataspace { server, .. }
-        | EtpCommand::Push { server, .. } => Some(server),
+        | EtpCommand::Push { server, .. }
+        | EtpCommand::PutParts { server, .. }
+        | EtpCommand::GetParts { server, .. }
+        | EtpCommand::DeleteParts { server, .. }
+        | EtpCommand::ReplaceParts { server, .. }
+        | EtpCommand::WatchParts { server, .. }
+        | EtpCommand::PartsChanges { server, .. } => Some(server),
         #[cfg(feature = "mcp")]
         EtpCommand::Mcp(args) => Some(&args.server),
         EtpCommand::Catalog { .. } | EtpCommand::Servers { .. } | EtpCommand::Named(_) => None,
@@ -1164,6 +1245,9 @@ fn writing_name(command: &EtpCommand) -> Option<&'static str> {
         // `--plan` sends nothing: no confirmation to ask.
         EtpCommand::Push { args, .. } if args.plan => None,
         EtpCommand::Push { .. } => Some("push"),
+        EtpCommand::PutParts { .. } => Some("put-parts"),
+        EtpCommand::DeleteParts { .. } => Some("delete-parts"),
+        EtpCommand::ReplaceParts { .. } => Some("replace-parts"),
         _ => None,
     }
 }

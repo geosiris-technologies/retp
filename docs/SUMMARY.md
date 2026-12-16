@@ -2,6 +2,7 @@
 
 - [Library usage](client.md)
 - [Command line](cli.md)
+- [Growing data objects](growing.md)
 - [MCP server](mcp.md)
 - [Claude Code plugin](claude-plugin.md)
 - [Docker](docker.md)

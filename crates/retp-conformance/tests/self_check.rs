@@ -41,6 +41,10 @@ use retp_types::protocol::transaction::{
     CommitTransactionResponse, RollbackTransactionResponse, StartTransactionResponse,
 };
 
+/// ChannelSubscribe (21) and GrowingObject (6): their store doubles, in
+/// `tests/growing_store/mod.rs`.
+mod growing_store;
+
 const S: i64 = 1_000_000;
 const T0: i64 = 1_760_000_000 * S;
 const SPACE: &str = "eml:///dataspace('demo')";

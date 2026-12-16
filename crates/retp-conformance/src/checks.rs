@@ -1408,6 +1408,8 @@ fn write_into_existing<K: Session>(
         .map(|one| one.qualified_type.clone())
         .collect();
     sample_checks(client, seen, report, &into, &agreed_types, has(3), has(9));
+    // Growing data objects (6), written and deleted like the samples.
+    crate::growing::run(client, seen, report, &into, &agreed_types);
     report.findings.push(Finding::new(
         "write.dataspace.delete",
         "§21.2.2",
@@ -1768,6 +1770,15 @@ xmlns:eml=\"http://www.energistics.org/energyml/data/commonv2\" uuid=\"{object_u
         sample_checks(client, seen, report, &uri, &agreed_types, has(3), has(9));
     }
 
+    // Growing data objects (6): a header, its parts, ranges, refusals; it
+    // says itself when protocol 6, Store (4) or the witsml21 types are not
+    // agreed.
+    let agreed_types: Vec<String> = data_objects
+        .iter()
+        .map(|one| one.qualified_type.clone())
+        .collect();
+    crate::growing::run(client, seen, report, &uri, &agreed_types);
+
     // Transactions that write: what a rollback leaves, what a commit keeps.
     if has(18) && has(4) && speaks_resqml20 {
         transaction_checks(client, seen, report, &uri);
@@ -1869,7 +1880,7 @@ xmlns:eml=\"http://www.energistics.org/energyml/data/commonv2\" uuid=\"{object_u
 }
 
 /// The URIs a dataspace lists, or `None` when it would not say.
-fn listing<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> Option<Vec<String>> {
+pub(crate) fn listing<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> Option<Vec<String>> {
     let answer = ask(client, seen, &resources_of(space, 1)).ok()?;
     if exception_of(&answer).is_some() {
         return None;
@@ -1890,7 +1901,12 @@ fn listing<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> Option<V
 /// What appeared in `space` since `before` that the suite did not write -
 /// what the store made of its own accord (some stores record an
 /// `obj_Activity` per transaction, referencing what it carried).
-fn store_made<K: Session>(client: &mut K, seen: &mut Seen, space: &str, before: &[String]) -> Vec<String> {
+pub(crate) fn store_made<K: Session>(
+    client: &mut K,
+    seen: &mut Seen,
+    space: &str,
+    before: &[String],
+) -> Vec<String> {
     listing(client, seen, space)
         .unwrap_or_default()
         .into_iter()
@@ -1919,7 +1935,7 @@ fn kept_because(made: &[String]) -> String {
 }
 
 /// The report's head says it once per dataspace.
-fn note_kept(report: &mut Report, space: &str, made: &[String]) {
+pub(crate) fn note_kept(report: &mut Report, space: &str, made: &[String]) {
     let note = format!(
         "Nothing the suite wrote in {space} was deleted: {}.",
         kept_because(made)
@@ -1950,7 +1966,7 @@ fn is_ours(space: &str, uri: &str) -> bool {
 
 /// The only way the suite deletes an object: one it wrote, in the
 /// dataspace it created. Anything else is refused here, never sent.
-fn delete_ours<K: Session>(
+pub(crate) fn delete_ours<K: Session>(
     client: &mut K,
     seen: &mut Seen,
     space: &str,

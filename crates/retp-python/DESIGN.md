@@ -162,9 +162,13 @@ then each `Kind` becomes an exception class in `bindings.rs`:
 Rules kept:
 
 - The library's own message is kept as is.
-- A plural read (`get_objects`, `array_metadata`, `channel_metadata`) returns
-  `(found, errors)`, and a plural write that is not a push (`delete_objects`,
-  `put_dataspaces`, `delete_dataspaces`) `(done, errors)`: a URI that failed is
+- A plural read (`array_metadata`, `channel_metadata`) returns
+  `(found, errors)`; `get_objects` returns `(objects, errors, notes)`, `notes` what the
+  tolerant reading assumed (`session::Fetched::notes`), per URI, only for the URIs that
+  had any, and `get_object` returns `(object, notes)`: a reading that kept quiet
+  about its assumptions could not be checked. A plural write that is not a push
+  (`delete_objects`, `put_dataspaces`, `delete_dataspaces`) returns
+  `(done, errors)`: a URI that failed is
   in `errors`, never silently missing. The singular (`get_object`,
   `read_array`) raises. The same URI twice in one keyed request is refused
   (`ValueError`): the answer is keyed by it, and one of the two would read as

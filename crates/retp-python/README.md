@@ -15,7 +15,7 @@ with retp.connect("wss://etp.example.org/", token=token) as session:
         print(space["path"], space["uri"])
 
     listed = session.resources("demo")
-    objects, errors = session.get_objects([r["uri"] for r in listed["resources"]])
+    objects, errors, notes = session.get_objects([r["uri"] for r in listed["resources"]])
 
     values, dimensions = session.read_array(uri, "/RESQML/.../points")
     points = values.reshape(dimensions)

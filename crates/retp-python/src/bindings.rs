@@ -134,10 +134,11 @@ pub(crate) fn failed(failure: Failure) -> PyErr {
     error
 }
 
-/// `{"code": 11, "message": "..."}`.
+/// `{"kind": "ServerError", "code": 11, "message": "..."}`: `kind` the name of the exception
+/// class the same failure raises from a singular call (`Kind::exception_name`).
 fn failure_into_py<'py>(py: Python<'py>, failure: &Failure) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
-    out.set_item("kind", format!("{:?}", failure.kind))?;
+    out.set_item("kind", failure.kind.exception_name())?;
     out.set_item("code", failure.code)?;
     out.set_item("message", &failure.message)?;
     Ok(out)
@@ -690,9 +691,12 @@ impl PySession {
         resources_into_py(py, &listed)
     }
 
-    /// One object, as a dictionary carrying its `$type`. Raises when the
-    /// object cannot be had.
-    fn get_object<'py>(&self, py: Python<'py>, uri: &str) -> PyResult<Bound<'py, PyAny>> {
+    /// One object: `(object, notes)`. `object` is a dictionary carrying its
+    /// `$type`; `notes` is a list of strings, what the tolerant reading had to
+    /// assume to read it (a type read under another name, a field defaulted or
+    /// repaired), **empty when it assumed nothing**. Raises when the object cannot
+    /// be had.
+    fn get_object<'py>(&self, py: Python<'py>, uri: &str) -> PyResult<(Bound<'py, PyAny>, Vec<String>)> {
         let uris = vec![uri.to_string()];
         let Objects {
             mut found,
@@ -702,21 +706,25 @@ impl PySession {
             return Err(failed(failure));
         }
         match found.pop() {
-            Some((_, fetched)) => loads(py, &fetched.json),
+            Some((_, fetched)) => Ok((loads(py, &fetched.json)?, fetched.notes)),
             None => Err(AnswerRefused::new_err(
                 "the server answered nothing for this object",
             )),
         }
     }
 
-    /// Objects by URI: `(objects, errors)`. `objects` maps a URI to its
-    /// dictionary; `errors` maps a URI to `{"kind", "code", "message"}`. A URI
-    /// that failed is in `errors`, never silently missing.
+    /// Objects by URI: `(objects, errors, notes)`. `objects` maps a URI to its
+    /// dictionary; `errors` maps a URI to `{"kind", "code", "message"}`, `kind`
+    /// the name of an exception class (`"ServerError"`, `"Unsupported"`...); `notes`
+    /// maps a URI to the list of strings the tolerant reading had to assume to read
+    /// that object, and holds **only the URIs that had any** (an object read
+    /// without assumption has no entry). A URI that failed is in `errors`, never
+    /// silently missing.
     fn get_objects<'py>(
         &self,
         py: Python<'py>,
         uris: Vec<String>,
-    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>, Bound<'py, PyDict>)> {
         let answered = py.detach(|| self.session()?.get_objects(&uris)).map_err(failed)?;
         let objects = PyDict::new(py);
         for (uri, fetched) in &answered.found {
@@ -726,7 +734,11 @@ impl PySession {
         for (uri, failure) in &answered.failed {
             errors.set_item(uri, failure_into_py(py, failure)?)?;
         }
-        Ok((objects, errors))
+        let notes = PyDict::new(py);
+        for (uri, said) in answered.notes() {
+            notes.set_item(uri, said)?;
+        }
+        Ok((objects, errors, notes))
     }
 
     /// Put objects (dictionaries carrying `$type`, or their JSON text) into a
@@ -949,7 +961,7 @@ impl PySession {
     /// Delete objects by URI: `(deleted, errors)`. `deleted` maps each URI
     /// the store deleted to the list of URIs it says it deleted with it
     /// (contained objects included); `errors` maps a URI it did not delete to
-    /// `{"kind", "code", "message"}`. `prune_contained` asks the store to drop
+    /// `{"kind", "code", "message"}` (`kind` an exception class name). `prune_contained` asks the store to drop
     /// the contained objects the deletion would orphan. Needs a session opened
     /// with `writing=True`.
     #[pyo3(signature = (uris, *, prune_contained = false))]

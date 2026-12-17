@@ -394,9 +394,9 @@ checksum = "869b0adbda23651a9c5c0c3d270aac9fcb52e8622a8f2b17e57802d7791962f2"
 
 [[package]]
 name = "energyml-core"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8a1b76665c685922358ac33ca17a9de5efa66b428dadedfacc833de533db71e"
+checksum = "ab632d53d602872a88ddcc474835654f35908fa02da845c4856f0ac13b1d1dec"
 dependencies = [
  "energyml-derive",
  "quick-xml",
@@ -420,9 +420,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-domain"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc34700cc2fcaf35076d3b59852d5ab2a2a3c3bf0914c6bb5f7dbda82f122268"
+checksum = "59eb2e93412c19c0d489842c8e58c28818184edba262ec6ed4e63528ffe7068b"
 dependencies = [
  "energyml-core",
  "energyml-storage",
@@ -432,9 +432,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-eml-2-0"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2f9174e3454a8c5f2aa5be82952fae769ae4f44b07c1e83236586955528367b"
+checksum = "99b5a46eed18b12c3572d837e0a8c0b220f99ae342cb4e010486077d988aab4b"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -442,9 +442,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-eml-2-1"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaeb4a45745a6f09513a28abe76ddc141fcbff00e00af953bdee4f186e865e97"
+checksum = "512e00845d8acabfcadf03d4f9d43c1bc39c5c72287076d8999eec7ddb37b61d"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -452,9 +452,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-eml-2-2"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c7dac2a2e63e5c20f6acc704492c63bba9663dd9d91f70b9f72836c5fccb334"
+checksum = "315eb1558358eb0e67921671707f95d37e295e6eeee0fb8fb15e4d559f9ebc0c"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -462,9 +462,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-eml-2-3"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b60dc82a0042b90522f88341bdf68573a6301eb3b261ce9bfb61596f0b16099"
+checksum = "830da411cf8284239262b80510d0602181f7f7166214c691dc8cd9f7d76a20c8"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -494,9 +494,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-geometry"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4285176ce3dc0c615213abb0262a9f0d78338c29976edbe9f42fc1843b85555"
+checksum = "416883c63dbef650f17a3587db97efe4fcf626b439662d4ee3b9a43dccf9ff82"
 dependencies = [
  "energyml-core",
  "energyml-domain",
@@ -517,9 +517,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-mcp"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1461b3633e7686cdbc125087a26c86dfebe7ec07349adf5581bb0bbd68611f8"
+checksum = "c18a0f642055f4fef4ba3ff6dcf946137924f0881a080d5d242b18b9bcf46495"
 dependencies = [
  "async-trait",
  "energyml-core",
@@ -533,9 +533,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-prodml-2-0"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebee3d9b8d82cccb8458f335134ac86b3e8c1d29f62358d964bec5b86604dfa9"
+checksum = "cf44b2384e496cae2c295f5f9ea2fc0abd60c9c8fe230dcaad5ed326909c574f"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -544,9 +544,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-prodml-2-2"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab7ffad6d4fb610bb73c271bc596e58135bebb7e9e934ff5f898d86f769263f0"
+checksum = "7feb0e69d8ffd2bdc79c44ed03e893b54e5f71978ddd738cdeb03da6a406096b"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -555,9 +555,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-prodml-2-3"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01d709dd3a96ff11ee34e358f124e8df9ea00c25904800c21ece978b3652991c"
+checksum = "b91a819709dc64ff9d95137f24d6921a21db5901a1fb0de3e7b2dd51e84d6445"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -566,9 +566,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-resqml-2-0-1"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32935c29d257e51c8f548f5780cee5126be4600b5c458aba089a8f04734b03ae"
+checksum = "d5c9e2f4569d5547a3031ae7b9f78b016805d9d68e83be915aa076e9d79ce99a"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -577,9 +577,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-resqml-2-2"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fd86baa35205c837d79c780cd2d82f2e7b09f180b50a57714e1984328147726"
+checksum = "3e4fb1abe5db00630b83270b8c3c2f44501c66e893a3c24c2837d2aea4918b2e"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -588,9 +588,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-resqml-2-2-dev3"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "764bbdd5d911d8ce5c51dc6d2e8bf9cb0768abbf9844d5ae50f5bfc44247fe93"
+checksum = "bf2956b6e0495d5912fc168fbacbe60c33b9c1b4580303ece3470bcf2e1747f6"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -599,9 +599,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-schemas"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c183ab901b49df25fe1ebd315485e5ed1013a11e65de172aa6c4899d51340591"
+checksum = "6df8c7f179aee9135c54591979989e45730d47d78bf27d471fe3a41902065e67"
 dependencies = [
  "energyml-core",
  "energyml-eml-2-0",
@@ -620,9 +620,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-storage"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c49cfa2246fe2de87c623ecd81ad85e9c27fc0767ac7c8d48f97a0c6eb7d96ad"
+checksum = "3b80281d9b3f5e838a18fa7caab3117296248b201462030ba0513590d507e375"
 dependencies = [
  "async-trait",
  "bytemuck",
@@ -637,9 +637,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-witsml-2-0"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44e18c112dafca3e0b3fe28e59cd99b789c01243fc3b30ac535a6a4cf194d356"
+checksum = "8d7c873265e6f9a826aadd74a9eaa5c3d174a09a876578ad93e92dc4ce36342b"
 dependencies = [
  "energyml-core",
  "energyml-derive",
@@ -648,9 +648,9 @@ dependencies = [
 
 [[package]]
 name = "energyml-witsml-2-1"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cda1d20003af1ffb2fb4a5e1bef3141d130fc9ee087edeb5135504be1e76fe3"
+checksum = "21a62c4240820145f5cd024dab22cd04d335c6d341373ebd5d233944234ceac1"
 dependencies = [
  "energyml-core",
  "energyml-derive",

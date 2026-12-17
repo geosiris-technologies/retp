@@ -25,7 +25,8 @@ use retp_types::protocol::data_array::{
 };
 
 const T0: i64 = 1_760_000_000_000_000;
-const URI: &str = "eml:///dataspace('demo')/resqml20.obj_PointSetRepresentation(aa000000-0000-4000-8000-000000000001)";
+const URI: &str =
+    "eml:///dataspace('demo')/resqml20.obj_PointSetRepresentation(aa000000-0000-4000-8000-000000000001)";
 /// A path containing this word is refused by the store.
 const REFUSED: &str = "refused";
 
@@ -308,7 +309,11 @@ fn no_array_and_the_same_path_twice_are_refused_before_anything_leaves() {
     let twice = vec![doubles("/a", &[1], vec![1.0]), doubles("/a", &[1], vec![2.0])];
     let refusal = put_arrays(&mut client, URI, twice, false).unwrap_err();
     assert_eq!(refusal.kind, Kind::BadArgument);
-    assert!(refusal.message.contains("/a is given twice"), "{}", refusal.message);
+    assert!(
+        refusal.message.contains("/a is given twice"),
+        "{}",
+        refusal.message
+    );
     assert!(sent(&seen).is_empty());
 }
 

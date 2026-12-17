@@ -58,7 +58,10 @@ pub fn channels_from_json(texts: &[String]) -> Result<Vec<ChannelSubscribeInfo>,
         let info = ChannelSubscribeInfo::from_json_str(text).map_err(|why| {
             Failure::bad_argument(format!("channel {rank} is not a ChannelSubscribeInfo: {why}"))
         })?;
-        if infos.iter().any(|seen: &ChannelSubscribeInfo| seen.channel_id == info.channel_id) {
+        if infos
+            .iter()
+            .any(|seen: &ChannelSubscribeInfo| seen.channel_id == info.channel_id)
+        {
             return Err(Failure::bad_argument(format!(
                 "channel {} is given twice",
                 info.channel_id
@@ -136,10 +139,7 @@ pub fn channels_opened<R>(
 /// What the store's answer to `UnsubscribeChannels` comes to: one outcome per channel. A refusal of
 /// any is raised, naming it (the route is removed whatever the store says, so the subscription
 /// counts as ended).
-pub fn unsubscribed_channels(
-    outcomes: Vec<Result<(), ErrorInfo>>,
-    ids: &[i64],
-) -> Result<(), Failure> {
+pub fn unsubscribed_channels(outcomes: Vec<Result<(), ErrorInfo>>, ids: &[i64]) -> Result<(), Failure> {
     let mut refused = Vec::new();
     let mut first_code = None;
     for (position, outcome) in outcomes.into_iter().enumerate() {

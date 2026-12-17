@@ -37,10 +37,18 @@ fn no_channel_a_channel_twice_and_a_text_that_is_not_a_channel_are_refused_by_na
     assert_eq!(channels_from_json(&[]).unwrap_err().kind, Kind::BadArgument);
     let twice = channels_from_json(&[channel(7), channel(7)]).unwrap_err();
     assert_eq!(twice.kind, Kind::BadArgument);
-    assert!(twice.message.contains("channel 7 is given twice"), "{}", twice.message);
+    assert!(
+        twice.message.contains("channel 7 is given twice"),
+        "{}",
+        twice.message
+    );
     let junk = channels_from_json(&[channel(7), "{\"nothing\": 1}".to_string()]).unwrap_err();
     assert_eq!(junk.kind, Kind::BadArgument);
-    assert!(junk.message.contains("channel 1 is not a ChannelSubscribeInfo"), "{}", junk.message);
+    assert!(
+        junk.message.contains("channel 1 is not a ChannelSubscribeInfo"),
+        "{}",
+        junk.message
+    );
 }
 
 /// The accepted are told apart from the refused, each refused keeps its own words and its code, and
@@ -77,12 +85,17 @@ fn a_store_that_accepts_no_channel_is_a_server_error_naming_each() {
     assert_eq!(refusal_of_all.kind, Kind::Server);
     assert_eq!(refusal_of_all.code, Some(11), "the first code");
     assert!(
-        refusal_of_all.message.contains("channel 1: unknown") && refusal_of_all.message.contains("channel 2: not yours"),
+        refusal_of_all.message.contains("channel 1: unknown")
+            && refusal_of_all.message.contains("channel 2: not yours"),
         "{}",
         refusal_of_all.message
     );
     // Even with a route in hand: no accepted channel, no subscription.
-    let none = channels_opened(&asked, Some(1u8), vec![Err(refusal(11, "a")), Err(refusal(11, "b"))]);
+    let none = channels_opened(
+        &asked,
+        Some(1u8),
+        vec![Err(refusal(11, "a")), Err(refusal(11, "b"))],
+    );
     assert!(none.is_err());
 }
 
@@ -100,7 +113,11 @@ fn a_refusal_when_ending_the_channels_is_raised_and_names_the_channel() {
     let failure = unsubscribed_channels(vec![Ok(()), Err(refusal(11, "unknown"))], &[1, 2]).unwrap_err();
     assert_eq!(failure.kind, Kind::Server);
     assert_eq!(failure.code, Some(11));
-    assert!(failure.message.contains("channel 2: unknown"), "{}", failure.message);
+    assert!(
+        failure.message.contains("channel 2: unknown"),
+        "{}",
+        failure.message
+    );
 }
 
 #[test]

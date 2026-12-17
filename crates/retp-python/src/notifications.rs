@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use retp_client::live::destination::as_json;
 use retp_client::growing::notification::PartSubscription;
+use retp_client::live::destination::as_json;
 use retp_client::live::{Destination, JsonLines, Queue};
 use retp_client::native::random_uuid;
 use retp_client::notifications::{Watch, uuid_text};
@@ -263,9 +263,8 @@ impl PySubscription {
             // lock refuses (`SessionBusy`) when another thread is using it.
             let guard = self.session.borrow(py);
             let session: &PySession = &guard;
-            let outcome = py.detach(|| {
-                session.with_live("ending a subscription", |live| streams::end(live, &ending))
-            });
+            let outcome =
+                py.detach(|| session.with_live("ending a subscription", |live| streams::end(live, &ending)));
             match outcome {
                 Err(not_made) => Attempt::NotMade(failed(not_made)),
                 Ok(made) => Attempt::Made(made.map_err(failed)),
@@ -489,7 +488,8 @@ pub fn start_streaming(
     let guard = session.borrow(py);
     let owner: &PySession = &guard;
     let destination = Arc::clone(&sink.destination);
-    let outcome = py.detach(|| owner.with_live("start_streaming", |live| live.start_streaming_to(destination)));
+    let outcome =
+        py.detach(|| owner.with_live("start_streaming", |live| live.start_streaming_to(destination)));
     let route = outcome
         .map_err(failed)?
         .map_err(|client| failed(Failure::from(client)))?;

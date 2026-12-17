@@ -66,7 +66,9 @@ impl ArrayBackend for Recording {
 
 /// A folder of its own under the build's test directory, empty.
 fn folder(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("retp-python-packages").join(name);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("retp-python-packages")
+        .join(name);
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     folder
@@ -117,7 +119,10 @@ fn a_file_name_that_leaves_the_folder_is_refused_and_nothing_is_written() {
         assert_eq!(refusal.kind, Kind::Local, "{name}: {}", refusal.message);
         assert!(refusal.message.contains("refused"), "{name}: {}", refusal.message);
     }
-    assert!(!epc.exists(), "the archive was written for a package that is refused");
+    assert!(
+        !epc.exists(),
+        "the archive was written for a package that is refused"
+    );
     assert!(backend.written.lock().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&folder);
 }

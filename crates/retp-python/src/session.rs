@@ -53,13 +53,13 @@ use energyml_storage::backend::ArrayBackend;
 use energyml_storage::storage::EnergymlStorage;
 use retp_avro::Avro;
 use retp_client::arrays::{
-    Array, ArrayFailure, Block, Declaration, Decoded, Grouping, SubarrayWrite, array_metadata, declare_arrays,
-    read_arrays, read_regions, write_arrays_with, write_subarrays,
+    Array, ArrayFailure, Block, Declaration, Decoded, Grouping, SubarrayWrite, array_metadata,
+    declare_arrays, read_arrays, read_regions, write_arrays_with, write_subarrays,
 };
 use retp_client::channels::{channel_metadata, get_ranges};
+use retp_client::download::{Download, DownloadError, DownloadReport, Stopped, download_resumable};
 use retp_client::login::{Choice, LoginError};
 use retp_client::native::{self, CertificateCheck, Connect, Endpoint, Remote, Reopen, Resuming};
-use retp_client::download::{Download, DownloadError, DownloadReport, Stopped, download_resumable};
 use retp_client::resume::{Came, Retry, RunError, RunEvent, Setback};
 use retp_client::{
     Blocking, ClientError, Ended, Opened, ResourceQuery, Transaction, blocking, commit_transaction,
@@ -2358,9 +2358,7 @@ pub fn setback_note(setback: &Setback) -> String {
             pause.as_secs()
         ),
         Setback::Halved { step } => format!("asking for fewer objects at a time: {step}"),
-        Setback::Reopened {
-            resumed, refused, ..
-        } => {
+        Setback::Reopened { resumed, refused, .. } => {
             let how = if *resumed {
                 "the server took the lost session back"
             } else {

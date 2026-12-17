@@ -97,7 +97,10 @@ fn a_report_is_complete_as_the_library_says_and_not_as_the_bridge_decides() {
         left_out: vec!["an object nobody could send".into()],
         ..Report::default()
     };
-    assert!(!PushReport::of(left_out).complete, "an object left out is not complete");
+    assert!(
+        !PushReport::of(left_out).complete,
+        "an object left out is not complete"
+    );
 }
 
 /// What was skipped, the splits and the new sessions cross as the library

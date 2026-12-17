@@ -267,7 +267,8 @@ impl Handler for ReadStore {
                 responder.send(out);
             }
             Message::GetDataObjects(request) => {
-                if knobs.invalid_uri_ends_request && request.uris.values().any(|u| !u.starts_with("eml:///")) {
+                if knobs.invalid_uri_ends_request && request.uris.values().any(|u| !u.starts_with("eml:///"))
+                {
                     let out = responder
                         .wire()
                         .refuse(delivery, &EtpError::EINVALID_URI.with_detail("a malformed URI"));
@@ -291,7 +292,9 @@ impl Handler for ReadStore {
                         } else {
                             EtpError::EDATAOBJECTTYPE_NOTSUPPORTED
                         };
-                        reply.failed(key.clone(), &error.with_detail(uri.clone())).unwrap();
+                        reply
+                            .failed(key.clone(), &error.with_detail(uri.clone()))
+                            .unwrap();
                     } else if OBJECTS.contains(&uri.as_str()) {
                         reply.answered(key.clone()).unwrap();
                         found.insert(
@@ -332,12 +335,7 @@ fn session(knobs: Knobs, types: &[&str], id: Uuid) -> Client<MemoryTransport, Ma
         .collect();
     let handlers: Vec<Box<dyn Handler>> = [3, 4]
         .iter()
-        .map(|p| {
-            Box::new(ReadStore {
-                protocol: *p,
-                knobs,
-            }) as Box<dyn Handler>
-        })
+        .map(|p| Box::new(ReadStore { protocol: *p, knobs }) as Box<dyn Handler>)
         .collect();
     let server = Connection::server(offer, handlers, None, id, T0).unwrap();
     let clock = ManualClock::new(T0);
@@ -362,7 +360,14 @@ fn reads(knobs: Knobs, types: &[&str]) -> Report {
     let resources = fake_resources(knobs);
     let mut seen = Seen::default();
     let mut report = Report::default();
-    run(&mut client, &mut seen, &mut report, Some(SPACE), &spaces, &resources);
+    run(
+        &mut client,
+        &mut seen,
+        &mut report,
+        Some(SPACE),
+        &spaces,
+        &resources,
+    );
     for event in client.unsolicited() {
         note_event(&mut seen, &event);
     }
@@ -410,7 +415,11 @@ fn a_malformed_uri_that_ends_the_whole_request_is_a_failure() {
         },
         &TYPES,
     );
-    assert_eq!(verdict(&report, "store.get.invalid-uri"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "store.get.invalid-uri"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 /// §5.2.2: the code of a type the session did not negotiate is 16, not 11.
@@ -424,7 +433,11 @@ fn a_type_not_negotiated_answered_not_found_is_a_failure() {
         },
         &TYPES,
     );
-    assert_eq!(verdict(&report, "store.get.unsupported-type"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "store.get.unsupported-type"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 /// §8.2.1: an object that is not there is ENOT_FOUND, not an empty listing.
@@ -437,7 +450,11 @@ fn an_absent_object_listed_as_empty_is_a_failure() {
         },
         &TYPES,
     );
-    assert_eq!(verdict(&report, "discovery.object-not-found"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "discovery.object-not-found"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 /// §8.2.2: a filter on a type that was not negotiated is refused with 16.
@@ -467,7 +484,11 @@ fn a_type_filter_that_is_ignored_is_a_failure() {
         },
         &TYPES,
     );
-    assert_eq!(verdict(&report, "discovery.type-filter"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "discovery.type-filter"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 /// §8.2.1: nothing found is an empty answer, not an error.
@@ -493,7 +514,11 @@ fn a_scope_that_changes_what_a_dataspace_lists_is_a_failure() {
         },
         &TYPES,
     );
-    assert_eq!(verdict(&report, "discovery.dataspace-scope"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "discovery.dataspace-scope"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 /// §8.2.1.2: a window older than the retention is 5001.
@@ -506,7 +531,11 @@ fn a_deleted_window_older_than_the_retention_answered_is_a_failure() {
         },
         &TYPES,
     );
-    assert_eq!(verdict(&report, "discovery.deleted.retention"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "discovery.deleted.retention"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 /// §8.2.1.2: nothing was deleted after a date in the future.
@@ -519,7 +548,11 @@ fn a_deleted_window_in_the_future_that_lists_something_is_a_failure() {
         },
         &TYPES,
     );
-    assert_eq!(verdict(&report, "discovery.deleted.future"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "discovery.deleted.future"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 /// §3.12.5.1: microseconds, not milliseconds.
@@ -546,14 +579,24 @@ fn an_exception_with_both_error_and_errors_is_a_failure() {
         },
         &TYPES,
     );
-    assert_eq!(verdict(&report, "wire.exception-shape"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "wire.exception-shape"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 /// Without a single exception there is nothing to judge.
 #[test]
 fn without_any_exception_the_shape_is_not_checked() {
-    assert_eq!(exception_shape(&Seen::default(), false).verdict, Verdict::NotChecked);
-    assert_eq!(exception_shape(&Seen::default(), true).verdict, Verdict::NotApplicable);
+    assert_eq!(
+        exception_shape(&Seen::default(), false).verdict,
+        Verdict::NotChecked
+    );
+    assert_eq!(
+        exception_shape(&Seen::default(), true).verdict,
+        Verdict::NotApplicable
+    );
 }
 
 /// §5.2.2: two sessions with one id are a failure; two ids are not.

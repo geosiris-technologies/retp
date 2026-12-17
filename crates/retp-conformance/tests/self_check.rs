@@ -347,7 +347,12 @@ impl Handler for Store {
                     return Ok(Handled::Answered);
                 }
                 // certification_reads: a filter on a type the session did not negotiate.
-                if let Some(bad) = request.context.data_object_types.iter().find(|t| unsupported_type(t)) {
+                if let Some(bad) = request
+                    .context
+                    .data_object_types
+                    .iter()
+                    .find(|t| unsupported_type(t))
+                {
                     let out = responder.wire().refuse(
                         delivery,
                         &EtpError::EDATAOBJECTTYPE_NOTSUPPORTED.with_detail(bad.clone()),

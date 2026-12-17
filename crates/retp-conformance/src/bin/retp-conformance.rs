@@ -451,10 +451,12 @@ fn main() -> Result<ExitCode> {
                     &mut raw_session_id,
                 ));
                 if let Some(raw_session_id) = raw_session_id {
-                    report.findings.push(retp_conformance::certification_reads::session_ids_distinct(&[
-                        ("the session of the checks", main_session_id),
-                        ("the raw session", raw_session_id),
-                    ]));
+                    report
+                        .findings
+                        .push(retp_conformance::certification_reads::session_ids_distinct(&[
+                            ("the session of the checks", main_session_id),
+                            ("the raw session", raw_session_id),
+                        ]));
                 }
             }
             Err(why) => report.findings.push(Finding {
@@ -543,12 +545,14 @@ fn main() -> Result<ExitCode> {
             .and_then(|shake| endpoint.adapt(shake).map_err(|why| why.to_string()))?;
         WebSocketTransport::connect(&shake, certificates).map_err(|why| why.to_string())
     };
-    report.findings.extend(retp_conformance::certification_writes::authorize_checks(
-        &mut without_credentials,
-        &SystemClock,
-        &for_authorize,
-        advertised.as_deref(),
-    ));
+    report
+        .findings
+        .extend(retp_conformance::certification_writes::authorize_checks(
+            &mut without_credentials,
+            &SystemClock,
+            &for_authorize,
+            advertised.as_deref(),
+        ));
     finish(&report, args.out.as_deref(), args.json.as_deref())
 }
 

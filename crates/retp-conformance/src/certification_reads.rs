@@ -136,7 +136,14 @@ fn listed_in(answer: &[Delivery]) -> (Vec<Resource>, usize) {
 
 fn hex(uuid: &Uuid) -> String {
     let h: String = uuid.0.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
 }
 
 /// The reads, on `space` (the dataspace read), the `spaces` the store listed
@@ -232,7 +239,12 @@ fn get_by_key<K: Session>(
 
 /// The key a map refused, and with what - as a sentence, `None` when the key
 /// has the `expected` code.
-fn key_fault(key: &str, expected: EtpError, got: &BTreeMap<String, DataObject>, errors: &BTreeMap<String, ErrorInfo>) -> Option<String> {
+fn key_fault(
+    key: &str,
+    expected: EtpError,
+    got: &BTreeMap<String, DataObject>,
+    errors: &BTreeMap<String, ErrorInfo>,
+) -> Option<String> {
     match errors.get(key) {
         Some(error) if error.code == expected.code() => None,
         Some(error) => Some(format!(
@@ -295,7 +307,11 @@ fn invalid_uri_in_map<K: Session>(client: &mut K, seen: &mut Seen, listed: Optio
                 SECTION,
                 RULE,
                 Some(4),
-                if faults.is_empty() { Verdict::Pass } else { Verdict::Fail },
+                if faults.is_empty() {
+                    Verdict::Pass
+                } else {
+                    Verdict::Fail
+                },
                 if faults.is_empty() {
                     if listed.is_some() {
                         "key 1 returned, key 2 EINVALID_URI (9)".to_string()
@@ -320,7 +336,14 @@ fn unsupported_type<K: Session>(
     const SECTION: &str = "§5.2.2, §9.2.2 §1.4.d.i";
     const RULE: &str = "A request for a data object type the session did not negotiate MUST be refused with EDATAOBJECTTYPE_NOTSUPPORTED (16)";
     let Some(space) = space else {
-        return Finding::new(ID, SECTION, RULE, Some(4), Verdict::NotChecked, "no dataspace to look in");
+        return Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            Some(4),
+            Verdict::NotChecked,
+            "no dataspace to look in",
+        );
     };
     let Some(qualified) = uncovered_type(negotiated) else {
         return Finding::new(
@@ -394,7 +417,8 @@ fn discovery<K: Session>(
     let first_type = objects.first().and_then(|r| EtpUri::qualified_type_of(&r.uri));
 
     // #13: an object that is not there.
-    const NOT_FOUND_RULE: &str = "If the dataspace or data object does not exist, the store MUST send error ENOT_FOUND (11)";
+    const NOT_FOUND_RULE: &str =
+        "If the dataspace or data object does not exist, the store MUST send error ENOT_FOUND (11)";
     match first_type.as_deref().or_else(|| covered_type(negotiated, None)) {
         Some(qualified) => {
             let absent = EtpUri::object(path.as_deref(), qualified, NOBODY);
@@ -451,9 +475,13 @@ fn discovery<K: Session>(
     report
         .findings
         .push(type_filter(client, seen, space, first_type.as_deref(), resources));
-    report
-        .findings
-        .push(empty_answer(client, seen, negotiated, objects.first().copied(), first_type.as_deref()));
+    report.findings.push(empty_answer(
+        client,
+        seen,
+        negotiated,
+        objects.first().copied(),
+        first_type.as_deref(),
+    ));
     report.findings.push(dataspace_scope(client, seen, space));
     report.findings.push(deleted_future(client, seen, space));
     report
@@ -472,7 +500,14 @@ fn type_filter<K: Session>(
     const SECTION: &str = "§8.2.1.1 §1.b";
     const RULE: &str = "The store MUST first traverse the graph and then filter on dataObjectTypes: every resource returned is of a type asked for, and was in the unfiltered answer";
     let Some(wanted) = wanted else {
-        return Finding::new(ID, SECTION, RULE, Some(3), Verdict::NotChecked, "no listed object to take a type from");
+        return Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            Some(3),
+            Verdict::NotChecked,
+            "no listed object to take a type from",
+        );
     };
     let mut request = resources_of(space, 1);
     request.context.data_object_types = vec![wanted.to_string()];
@@ -515,7 +550,10 @@ fn type_filter<K: Session>(
                 Some(3),
                 if fine { Verdict::Pass } else { Verdict::Fail },
                 if fine {
-                    format!("{space}, filtered on {wanted}: {} resource(s), all of that type and all listed before", filtered.len())
+                    format!(
+                        "{space}, filtered on {wanted}: {} resource(s), all of that type and all listed before",
+                        filtered.len()
+                    )
                 } else {
                     format!(
                         "filtered on {wanted}: resources of another type {other_type:?}; resources absent from the unfiltered listing {not_before:?}"
@@ -537,7 +575,14 @@ fn empty_answer<K: Session>(
     const SECTION: &str = "§8.2.1";
     const RULE: &str = "A GetResources that finds nothing MUST be answered with one GetResourcesResponse, FIN set and resources empty - never with an error";
     let (Some(object), Some(own)) = (object, object_type) else {
-        return Finding::new(ID, SECTION, RULE, Some(3), Verdict::NotChecked, "no listed object to ask from");
+        return Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            Some(3),
+            Verdict::NotChecked,
+            "no listed object to ask from",
+        );
     };
     let Some(other) = covered_type(negotiated, Some(own)) else {
         return Finding::new(
@@ -566,7 +611,10 @@ fn empty_answer<K: Session>(
                 Some(3),
                 if fine { Verdict::Pass } else { Verdict::Fail },
                 if fine {
-                    format!("{} (scope self, filter {other}): one message, FIN, no resource", object.uri)
+                    format!(
+                        "{} (scope self, filter {other}): one message, FIN, no resource",
+                        object.uri
+                    )
                 } else if !codes.is_empty() {
                     format!(
                         "{} (scope self, filter {other}): an error instead: {}",
@@ -624,7 +672,10 @@ fn dataspace_scope<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> 
         Some(3),
         if same { Verdict::Pass } else { Verdict::Fail },
         if same {
-            format!("{space}: the same {} resource(s) for (targets, 1) and (sources, 9)", sets[0].len())
+            format!(
+                "{space}: the same {} resource(s) for (targets, 1) and (sources, 9)",
+                sets[0].len()
+            )
         } else {
             format!(
                 "{space}: (targets, 1) listed {} resource(s), (sources, 9) listed {}",
@@ -638,7 +689,8 @@ fn dataspace_scope<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> 
 fn deleted_future<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> Finding {
     const ID: &str = "discovery.deleted.future";
     const SECTION: &str = "§8.2.1.2";
-    const RULE: &str = "A deleteTimeFilter in the future MUST be answered with deletedResources empty and FIN set";
+    const RULE: &str =
+        "A deleteTimeFilter in the future MUST be answered with deletedResources empty and FIN set";
     let request = GetDeletedResources {
         dataspace_uri: space.to_string(),
         delete_time_filter: Some(now_micros() + 30 * 86_400 * 1_000_000),
@@ -706,7 +758,9 @@ fn deleted_retention<K: Session>(
             RULE,
             Some(3),
             Verdict::NotChecked,
-            format!("the retention period ({retention} s) reaches back past the Unix epoch: no instant outside it"),
+            format!(
+                "the retention period ({retention} s) reaches back past the Unix epoch: no instant outside it"
+            ),
         );
     }
     let request = GetDeletedResources {
@@ -766,7 +820,10 @@ pub fn timestamps_micros(spaces: &[Dataspace], resources: &[Resource], peer_time
     }
     for resource in resources {
         stamps.push((format!("{} storeCreated", resource.uri), resource.store_created));
-        stamps.push((format!("{} storeLastWrite", resource.uri), resource.store_last_write));
+        stamps.push((
+            format!("{} storeLastWrite", resource.uri),
+            resource.store_last_write,
+        ));
     }
     stamps.push(("OpenSession currentDateTime".to_string(), peer_time));
     let stated: Vec<&(String, i64)> = stamps.iter().filter(|(_, value)| *value != 0).collect();
@@ -792,7 +849,10 @@ pub fn timestamps_micros(spaces: &[Dataspace], resources: &[Resource], peer_time
         if stated.is_empty() {
             "no timestamp stated".to_string()
         } else if wrong.is_empty() {
-            format!("{} stamp(s), each between 2001 and now, in microseconds", stated.len())
+            format!(
+                "{} stamp(s), each between 2001 and now, in microseconds",
+                stated.len()
+            )
         } else {
             format!("not microseconds: {}", wrong.join("; "))
         },
@@ -828,9 +888,17 @@ pub fn note_event(seen: &mut Seen, event: &Event) {
 pub fn exception_shape(seen: &Seen, rest: bool) -> Finding {
     const ID: &str = "wire.exception-shape";
     const SECTION: &str = "§3.7.2.1 §4.c";
-    const RULE: &str = "A ProtocolException MUST fill `error` or `errors`, and MUST NOT use both in the same message";
+    const RULE: &str =
+        "A ProtocolException MUST fill `error` or `errors`, and MUST NOT use both in the same message";
     if rest {
-        return Finding::new(ID, SECTION, RULE, None, Verdict::NotApplicable, "REST: no ETP message travels");
+        return Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            None,
+            Verdict::NotApplicable,
+            "REST: no ETP message travels",
+        );
     }
     if !seen.malformed_exceptions.is_empty() {
         return Finding::new(
@@ -847,7 +915,14 @@ pub fn exception_shape(seen: &Seen, rest: bool) -> Finding {
         );
     }
     if seen.exceptions == 0 {
-        return Finding::new(ID, SECTION, RULE, None, Verdict::NotChecked, "no ProtocolException was received");
+        return Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            None,
+            Verdict::NotChecked,
+            "no ProtocolException was received",
+        );
     }
     Finding::new(
         ID,
@@ -855,7 +930,10 @@ pub fn exception_shape(seen: &Seen, rest: bool) -> Finding {
         RULE,
         None,
         Verdict::Pass,
-        format!("{} ProtocolException(s) received, each with `error` or `errors`, never both", seen.exceptions),
+        format!(
+            "{} ProtocolException(s) received, each with `error` or `errors`, never both",
+            seen.exceptions
+        ),
     )
 }
 
@@ -865,9 +943,17 @@ pub fn exception_shape(seen: &Seen, rest: bool) -> Finding {
 pub fn session_ids_distinct(sessions: &[(&str, Uuid)]) -> Finding {
     const ID: &str = "core.open-session.session-id.distinct";
     const SECTION: &str = "§5.2.2";
-    const RULE: &str = "A server MUST assign a unique ID (a UUID) to an ETP session: two sessions do not share one";
+    const RULE: &str =
+        "A server MUST assign a unique ID (a UUID) to an ETP session: two sessions do not share one";
     if sessions.len() < 2 {
-        return Finding::new(ID, SECTION, RULE, None, Verdict::NotChecked, "fewer than two sessions were opened");
+        return Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            None,
+            Verdict::NotChecked,
+            "fewer than two sessions were opened",
+        );
     }
     let mut shared = Vec::new();
     for (n, (first, a)) in sessions.iter().enumerate() {
@@ -882,13 +968,21 @@ pub fn session_ids_distinct(sessions: &[(&str, Uuid)]) -> Finding {
         SECTION,
         RULE,
         None,
-        if shared.is_empty() { Verdict::Pass } else { Verdict::Fail },
+        if shared.is_empty() {
+            Verdict::Pass
+        } else {
+            Verdict::Fail
+        },
         if shared.is_empty() {
             format!(
                 "{} sessions, {} different ids ({})",
                 sessions.len(),
                 sessions.len(),
-                sessions.iter().map(|(label, _)| *label).collect::<Vec<_>>().join(", ")
+                sessions
+                    .iter()
+                    .map(|(label, _)| *label)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         } else {
             shared.join("; ")

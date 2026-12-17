@@ -36,7 +36,9 @@ use retp_types::datatypes::{
 };
 use retp_types::dispatch::Message;
 use retp_types::protocol::core::{OpenSession, ProtocolException};
-use retp_types::protocol::discovery::{GetDeletedResources, GetDeletedResourcesResponse, GetResources, GetResourcesResponse};
+use retp_types::protocol::discovery::{
+    GetDeletedResources, GetDeletedResourcesResponse, GetResources, GetResourcesResponse,
+};
 use retp_types::protocol::store::{
     DeleteDataObjects, DeleteDataObjectsResponse, PutDataObjects, PutDataObjectsResponse,
 };
@@ -111,7 +113,12 @@ fn valid(uri: &str) -> bool {
 
 /// What the store does about a request, when a button is pressed - or notes
 /// what it will do. `true` when the answer was sent.
-pub(super) fn serve(store: &Store, delivery: &Delivery, message: &Message, responder: &mut Responder<'_>) -> bool {
+pub(super) fn serve(
+    store: &Store,
+    delivery: &Delivery,
+    message: &Message,
+    responder: &mut Responder<'_>,
+) -> bool {
     let buttons = BUTTONS.with(Cell::get);
     match message {
         Message::PutDataObjects(request) => put(store, buttons, delivery, request, responder),
@@ -152,11 +159,12 @@ fn put(
     responder: &mut Responder<'_>,
 ) -> bool {
     let in_transaction = store.open.lock().unwrap().uuid.is_some();
-    let invalid = request.data_objects.values().any(|object| !valid(&object.resource.uri));
-    let own = invalid
-        || buttons.put_response_not_empty
-        || buttons.loses_upsert
-        || buttons.rewrites_last_update;
+    let invalid = request
+        .data_objects
+        .values()
+        .any(|object| !valid(&object.resource.uri));
+    let own =
+        invalid || buttons.put_response_not_empty || buttons.loses_upsert || buttons.rewrites_last_update;
     if in_transaction || !own {
         // The arms put it; here is only when.
         if !in_transaction {
@@ -480,7 +488,11 @@ fn a_put_that_writes_a_malformed_uri_is_a_failure() {
         accepts_malformed_put: true,
         ..Default::default()
     });
-    assert_eq!(verdict(&report, "write.object.put.mixed"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "write.object.put.mixed"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 #[test]
@@ -489,7 +501,11 @@ fn a_put_that_refuses_the_valid_objects_with_the_malformed_one_is_a_failure() {
         refuses_mixed_put: true,
         ..Default::default()
     });
-    assert_eq!(verdict(&report, "write.object.put.mixed"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "write.object.put.mixed"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 #[test]
@@ -526,7 +542,11 @@ fn an_object_created_with_two_timestamps_is_a_failure() {
         unequal_creation_stamps: true,
         ..Default::default()
     });
-    assert_eq!(verdict(&report, "write.object.timestamps"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "write.object.timestamps"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 #[test]
@@ -535,7 +555,11 @@ fn deleted_resources_of_a_uri_that_is_not_a_dataspace_is_a_failure_when_answered
         lenient_deleted_uri: true,
         ..Default::default()
     });
-    assert_eq!(verdict(&report, "discovery.deleted.invalid-uri"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "discovery.deleted.invalid-uri"),
+        Verdict::Fail,
+        "{report}"
+    );
 }
 
 // ===========================================================================
@@ -604,7 +628,9 @@ fn opened_with(change: impl FnMut(&mut OpenSession) + Send + 'static) -> Report 
     let mut change = change;
     let mut offer = Offer::new("a fake store", "0.1", Uuid([2; 16]));
     offer.data_objects = data_objects();
-    let made: Made = Arc::new(Mutex::new([(DEFAULT.to_string(), BTreeMap::new())].into_iter().collect()));
+    let made: Made = Arc::new(Mutex::new(
+        [(DEFAULT.to_string(), BTreeMap::new())].into_iter().collect(),
+    ));
     let open = Arc::new(Mutex::new(Open::default()));
     let arrays = Arc::new(Mutex::new(BTreeMap::new()));
     let handlers: Vec<Box<dyn Handler>> = [3, 4, 9, 18, 24, 25]
@@ -654,7 +680,13 @@ fn absent(report: &Report, id: &str) -> bool {
 }
 
 fn said(report: &Report, id: &str) -> String {
-    report.findings.iter().find(|one| one.id == id).unwrap().said.clone()
+    report
+        .findings
+        .iter()
+        .find(|one| one.id == id)
+        .unwrap()
+        .said
+        .clone()
 }
 
 #[test]
@@ -680,7 +712,11 @@ fn a_conformant_open_session_has_none_of_the_open_session_failures() {
 #[test]
 fn a_core_listed_in_the_open_session_is_a_failure_the_client_tolerated() {
     let report = opened_with(|open| open.supported_protocols.push(entry(0, "server")));
-    assert_eq!(verdict(&report, "core.open-session.core-listed"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "core.open-session.core-listed"),
+        Verdict::Fail,
+        "{report}"
+    );
     assert!(
         said(&report, "core.open-session.core-listed").contains("tolerates"),
         "{report}"
@@ -703,11 +739,19 @@ fn a_protocol_that_was_not_requested_is_a_failure_the_client_tolerated() {
 #[test]
 fn a_changed_role_is_a_failure_the_client_tolerated() {
     let report = opened_with(|open| {
-        for one in open.supported_protocols.iter_mut().filter(|one| one.protocol == 3) {
+        for one in open
+            .supported_protocols
+            .iter_mut()
+            .filter(|one| one.protocol == 3)
+        {
             one.role = "producer".into();
         }
     });
-    assert_eq!(verdict(&report, "core.open-session.role-changed"), Verdict::Fail, "{report}");
+    assert_eq!(
+        verdict(&report, "core.open-session.role-changed"),
+        Verdict::Fail,
+        "{report}"
+    );
     assert_eq!(verdict(&report, "core.ping-pong"), Verdict::Pass, "{report}");
 }
 
@@ -716,7 +760,11 @@ fn a_changed_role_is_a_failure_the_client_tolerated() {
 #[test]
 fn a_protocol_listed_twice_is_said_and_tolerated() {
     let report = opened_with(|open| {
-        let twice = open.supported_protocols.iter().find(|one| one.protocol == 3).cloned();
+        let twice = open
+            .supported_protocols
+            .iter()
+            .find(|one| one.protocol == 3)
+            .cloned();
         open.supported_protocols.extend(twice);
     });
     assert_eq!(
@@ -866,15 +914,25 @@ fn a_server_that_judges_authorizations_passes_the_three_checks() {
 fn a_server_that_accepts_any_token_is_a_failure() {
     let findings = authorizing(
         || {
-            Some(Box::new(|_: &str, _: i64| Authorization::Granted { expires_at: None })
-                as Box<dyn retp_proto::connection::Authorizer>)
+            Some(
+                Box::new(|_: &str, _: i64| Authorization::Granted { expires_at: None })
+                    as Box<dyn retp_proto::connection::Authorizer>,
+            )
         },
         untouched,
         Some(challenge()),
     );
-    assert_eq!(found(&findings, "core.authorize.bad-token").verdict, Verdict::Fail, "{findings:?}");
+    assert_eq!(
+        found(&findings, "core.authorize.bad-token").verdict,
+        Verdict::Fail,
+        "{findings:?}"
+    );
     // It still refuses a RequestSession sent with no Authorize at all.
-    assert_eq!(found(&findings, "core.authorize.required").verdict, Verdict::Pass, "{findings:?}");
+    assert_eq!(
+        found(&findings, "core.authorize.required").verdict,
+        Verdict::Pass,
+        "{findings:?}"
+    );
 }
 
 #[test]
@@ -896,20 +954,35 @@ fn challenges_that_differ_from_the_well_known_document_are_a_failure() {
         untouched,
         Some(vec!["Bearer realm=\"somewhere else\"".to_string()]),
     );
-    assert_eq!(found(&findings, "core.authorize.challenges").verdict, Verdict::Fail, "{findings:?}");
+    assert_eq!(
+        found(&findings, "core.authorize.challenges").verdict,
+        Verdict::Fail,
+        "{findings:?}"
+    );
     assert!(
-        found(&findings, "core.authorize.challenges").said.contains("somewhere else"),
+        found(&findings, "core.authorize.challenges")
+            .said
+            .contains("somewhere else"),
         "{findings:?}"
     );
     // The same challenges, said in another order, are the same information.
     let two = vec!["Bearer realm=\"a\"".to_string(), "Basic realm=\"b\"".to_string()];
     let reversed: Vec<String> = two.iter().rev().cloned().collect();
     let findings = authorizing(
-        || picky(vec!["Bearer realm=\"a\"".to_string(), "Basic realm=\"b\"".to_string()]),
+        || {
+            picky(vec![
+                "Bearer realm=\"a\"".to_string(),
+                "Basic realm=\"b\"".to_string(),
+            ])
+        },
         untouched,
         Some(reversed),
     );
-    assert_eq!(found(&findings, "core.authorize.challenges").verdict, Verdict::Pass, "{findings:?}");
+    assert_eq!(
+        found(&findings, "core.authorize.challenges").verdict,
+        Verdict::Pass,
+        "{findings:?}"
+    );
 }
 
 /// The specification writes 28 in §5.2.1.1 and 27 in its table of codes: 28 is
@@ -919,21 +992,41 @@ fn the_code_the_text_prints_is_tolerated_and_says_why() {
     let findings = authorizing(|| picky(challenge()), code_28, Some(challenge()));
     let required = found(&findings, "core.authorize.required");
     assert_eq!(required.verdict, Verdict::Tolerated, "{findings:?}");
-    assert!(required.said.contains("27") && required.said.contains("28"), "{}", required.said);
-    assert_eq!(found(&findings, "core.authorize.bad-token").verdict, Verdict::Tolerated, "{findings:?}");
+    assert!(
+        required.said.contains("27") && required.said.contains("28"),
+        "{}",
+        required.said
+    );
+    assert_eq!(
+        found(&findings, "core.authorize.bad-token").verdict,
+        Verdict::Tolerated,
+        "{findings:?}"
+    );
 }
 
 #[test]
 fn another_error_than_authorization_required_is_a_failure() {
     let findings = authorizing(|| picky(challenge()), code_denied, Some(challenge()));
-    assert_eq!(found(&findings, "core.authorize.required").verdict, Verdict::Fail, "{findings:?}");
-    assert_eq!(found(&findings, "core.authorize.bad-token").verdict, Verdict::Fail, "{findings:?}");
+    assert_eq!(
+        found(&findings, "core.authorize.required").verdict,
+        Verdict::Fail,
+        "{findings:?}"
+    );
+    assert_eq!(
+        found(&findings, "core.authorize.bad-token").verdict,
+        Verdict::Fail,
+        "{findings:?}"
+    );
 }
 
 #[test]
 fn a_socket_closed_without_the_exception_is_a_failure() {
     let findings = authorizing(|| picky(challenge()), falls_on_exceptions, Some(challenge()));
-    assert_eq!(found(&findings, "core.authorize.required").verdict, Verdict::Fail, "{findings:?}");
+    assert_eq!(
+        found(&findings, "core.authorize.required").verdict,
+        Verdict::Fail,
+        "{findings:?}"
+    );
 }
 
 /// A server that asks for no authorization has nothing to refuse: the three

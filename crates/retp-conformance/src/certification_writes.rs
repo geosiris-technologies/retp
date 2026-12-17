@@ -53,7 +53,14 @@ struct Rule {
 
 impl Rule {
     fn finding(&self, verdict: Verdict, said: impl Into<String>) -> Finding {
-        Finding::new(self.id, self.section, self.text, Some(self.protocol), verdict, said)
+        Finding::new(
+            self.id,
+            self.section,
+            self.text,
+            Some(self.protocol),
+            verdict,
+            said,
+        )
     }
 }
 
@@ -188,7 +195,8 @@ fn broken_must(deviation: &Deviation) -> Option<Finding> {
 fn change_propagation_period(negotiated: &Negotiated) -> Finding {
     const ID: &str = "core.open-session.change-propagation-period";
     const SECTION: &str = "§3.3.2.2 (p. 41)";
-    const RULE: &str = "ChangePropagationPeriod, when announced, is an integer number of seconds from 1 to 600";
+    const RULE: &str =
+        "ChangePropagationPeriod, when announced, is an integer number of seconds from 1 to 600";
     let theirs = &negotiated.theirs;
     for problem in theirs.problems() {
         match problem {
@@ -199,7 +207,9 @@ fn change_propagation_period(negotiated: &Negotiated) -> Finding {
                     RULE,
                     None,
                     Verdict::Fail,
-                    format!("the server announces {sent} s; this client reads it as {used} s and the session went on"),
+                    format!(
+                        "the server announces {sent} s; this client reads it as {used} s and the session went on"
+                    ),
                 );
             }
             Problem::WrongType { name, .. } if name == names::CHANGE_PROPAGATION_PERIOD => {
@@ -242,8 +252,7 @@ fn change_propagation_period(negotiated: &Negotiated) -> Finding {
 pub(crate) fn deleted_invalid_uri<K: Session>(client: &mut K, seen: &mut Seen, report: &mut Report) {
     const ID: &str = "discovery.deleted.invalid-uri";
     const SECTION: &str = "§8.2.1.2 (p. 165)";
-    const RULE: &str =
-        "If GetDeletedResources names a dataspace URI that is not valid, the store MUST send error EINVALID_URI (9)";
+    const RULE: &str = "If GetDeletedResources names a dataspace URI that is not valid, the store MUST send error EINVALID_URI (9)";
     if client.is_rest() {
         report.findings.push(Finding::new(
             ID,
@@ -290,7 +299,14 @@ pub(crate) fn deleted_invalid_uri<K: Session>(client: &mut K, seen: &mut Seen, r
                     "answered as if it were fine, instead of EINVALID_URI (9)",
                 )
             } else if codes.is_empty() {
-                Finding::new(ID, SECTION, RULE, Some(3), Verdict::Fail, "neither answered nor refused")
+                Finding::new(
+                    ID,
+                    SECTION,
+                    RULE,
+                    Some(3),
+                    Verdict::Fail,
+                    "neither answered nor refused",
+                )
             } else {
                 Finding::new(
                     ID,
@@ -313,7 +329,14 @@ pub(crate) fn deleted_invalid_uri<K: Session>(client: &mut K, seen: &mut Seen, r
             Verdict::NotChecked,
             format!("the client would not send it: {}", incident.message()),
         ),
-        Err(why) => Finding::new(ID, SECTION, RULE, Some(3), Verdict::Fail, format!("not answered: {why}")),
+        Err(why) => Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            Some(3),
+            Verdict::Fail,
+            format!("not answered: {why}"),
+        ),
     });
 }
 
@@ -423,10 +446,22 @@ pub(crate) fn run<K: Session>(
     report.findings.push(match &accepted {
         Ok(response) => {
             let full: Vec<String> = [
-                ("createdContainedObjectUris", &response.created_contained_object_uris),
-                ("deletedContainedObjectUris", &response.deleted_contained_object_uris),
-                ("joinedContainedObjectUris", &response.joined_contained_object_uris),
-                ("unjoinedContainedObjectUris", &response.unjoined_contained_object_uris),
+                (
+                    "createdContainedObjectUris",
+                    &response.created_contained_object_uris,
+                ),
+                (
+                    "deletedContainedObjectUris",
+                    &response.deleted_contained_object_uris,
+                ),
+                (
+                    "joinedContainedObjectUris",
+                    &response.joined_contained_object_uris,
+                ),
+                (
+                    "unjoinedContainedObjectUris",
+                    &response.unjoined_contained_object_uris,
+                ),
             ]
             .iter()
             .filter(|(_, list)| !list.is_empty())
@@ -437,7 +472,10 @@ pub(crate) fn run<K: Session>(
             } else {
                 PUT_RESPONSE.finding(
                     Verdict::Fail,
-                    format!("{uri_a} is not a container, and its PutResponse is not empty: {}", full.join("; ")),
+                    format!(
+                        "{uri_a} is not a container, and its PutResponse is not empty: {}",
+                        full.join("; ")
+                    ),
                 )
             }
         }
@@ -465,7 +503,10 @@ pub(crate) fn run<K: Session>(
                     })
                     .collect();
                 if changed.is_empty() {
-                    ROUND_TRIP.finding(Verdict::Pass, "Creation, LastUpdate and GeneticBoundaryKind read back as sent")
+                    ROUND_TRIP.finding(
+                        Verdict::Pass,
+                        "Creation, LastUpdate and GeneticBoundaryKind read back as sent",
+                    )
                 } else {
                     ROUND_TRIP.finding(Verdict::Fail, changed.join("; "))
                 }
@@ -656,18 +697,20 @@ pub(crate) fn run<K: Session>(
                 Verdict::NotChecked,
                 format!("the object to delete twice could not be deleted once: {why}"),
             ));
-            report.findings.push(LISTS_DELETED.finding(
-                Verdict::NotChecked,
-                format!("no object was deleted: {why}"),
-            ));
+            report
+                .findings
+                .push(LISTS_DELETED.finding(Verdict::NotChecked, format!("no object was deleted: {why}")));
         }
         Ok(()) => {
             // The same URI again, and a malformed one, in one request: each key
             // answered under its own.
             let request = DeleteDataObjects {
-                uris: [("1".to_string(), uri_a.clone()), ("2".to_string(), MALFORMED.to_string())]
-                    .into_iter()
-                    .collect(),
+                uris: [
+                    ("1".to_string(), uri_a.clone()),
+                    ("2".to_string(), MALFORMED.to_string()),
+                ]
+                .into_iter()
+                .collect(),
                 prune_contained_objects: false,
             };
             report.findings.push(match ask(client, seen, &request) {
@@ -735,11 +778,17 @@ pub(crate) fn run<K: Session>(
                 match listed {
                     Ok(uris) if uris.iter().any(|u| u.contains(&uuid_a)) => LISTS_DELETED.finding(
                         Verdict::Pass,
-                        format!("{uri_a} is among the {} deleted resource(s) of the dataspace", uris.len()),
+                        format!(
+                            "{uri_a} is among the {} deleted resource(s) of the dataspace",
+                            uris.len()
+                        ),
                     ),
                     Ok(uris) => LISTS_DELETED.finding(
                         Verdict::Fail,
-                        format!("{uri_a} was deleted, and the {} deleted resource(s) listed do not include it", uris.len()),
+                        format!(
+                            "{uri_a} was deleted, and the {} deleted resource(s) listed do not include it",
+                            uris.len()
+                        ),
                     ),
                     Err(why) => LISTS_DELETED.finding(Verdict::Fail, why),
                 }
@@ -777,7 +826,11 @@ fn fresh_uuid() -> String {
         .map(|d| d.as_micros() as u64)
         .unwrap_or(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("{}-{:012x}", samples::PREFIX, (micros ^ (n << 44)) & 0xffff_ffff_ffff)
+    format!(
+        "{}-{:012x}",
+        samples::PREFIX,
+        (micros ^ (n << 44)) & 0xffff_ffff_ffff
+    )
 }
 
 /// The XML a store holds for `uri`, read plainly.
@@ -804,7 +857,11 @@ fn text_of(xml: &str, local: &str) -> Option<String> {
         let open = before.rfind('<')?;
         let name = &before[open + 1..];
         // An opening tag: no slash, and only a prefix before the name.
-        if name.starts_with('/') || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_') {
+        if name.starts_with('/')
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == ':' || c == '_')
+        {
             continue;
         }
         if !(name.is_empty() || name.ends_with(':')) {
@@ -854,9 +911,12 @@ fn tombstones<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> Resul
             None => Ok(answer
                 .iter()
                 .filter_map(|d| match &d.body {
-                    Body::Message(Message::GetDeletedResourcesResponse(r)) => {
-                        Some(r.deleted_resources.iter().map(|d| d.uri.clone()).collect::<Vec<_>>())
-                    }
+                    Body::Message(Message::GetDeletedResourcesResponse(r)) => Some(
+                        r.deleted_resources
+                            .iter()
+                            .map(|d| d.uri.clone())
+                            .collect::<Vec<_>>(),
+                    ),
                     _ => None,
                 })
                 .flatten()
@@ -991,7 +1051,9 @@ fn read(bytes: &[u8]) -> Option<Heard> {
     match (header.protocol, header.message_type) {
         (0, 1000) => {
             let exception = ProtocolException::read(&mut input).ok()?;
-            let info = exception.error.or_else(|| exception.errors.into_values().next())?;
+            let info = exception
+                .error
+                .or_else(|| exception.errors.into_values().next())?;
             Some(Heard::Exception {
                 header,
                 code: info.code,
@@ -1016,7 +1078,10 @@ fn read(bytes: &[u8]) -> Option<Heard> {
 /// else, which this does not guess at.
 fn no_socket(rule: &Rule, why: &str) -> Finding {
     let lower = why.to_ascii_lowercase();
-    if ["401", "403", "unauthorized", "forbidden"].iter().any(|w| lower.contains(w)) {
+    if ["401", "403", "unauthorized", "forbidden"]
+        .iter()
+        .any(|w| lower.contains(w))
+    {
         rule.finding(
             Verdict::NotApplicable,
             format!("the server refuses the WebSocket upgrade without credentials (HTTP-level authentication): there is no ETP session to refuse - {why}"),
@@ -1041,7 +1106,10 @@ fn required_code(rule: &Rule, code: i32, message: &str, what: &str) -> Finding {
     } else {
         rule.finding(
             Verdict::Fail,
-            format!("{what}: {} ({message}) instead of EAUTHORIZATION_REQUIRED (27)", named(code)),
+            format!(
+                "{what}: {} ({message}) instead of EAUTHORIZATION_REQUIRED (27)",
+                named(code)
+            ),
         )
     }
 }
@@ -1057,9 +1125,16 @@ fn authorize_required<T: Transport, C: Clock>(
         Err(why) => return no_socket(rule, &why),
     };
     let finding = match send(&mut transport, 1, &offer.request_session(clock.now(), 0)) {
-        Err(why) => rule.finding(Verdict::NotChecked, format!("the RequestSession could not be sent: {why}")),
+        Err(why) => rule.finding(
+            Verdict::NotChecked,
+            format!("the RequestSession could not be sent: {why}"),
+        ),
         Ok(()) => match hear(&mut transport, clock) {
-            Heard::Exception { header, code, message } => {
+            Heard::Exception {
+                header,
+                code,
+                message,
+            } => {
                 if header.correlation_id != 1 {
                     rule.finding(
                         Verdict::Fail,
@@ -1085,7 +1160,10 @@ fn authorize_required<T: Transport, C: Clock>(
                 Verdict::Fail,
                 format!("the socket was closed without a ProtocolException: {why}"),
             ),
-            Heard::Silent => rule.finding(Verdict::Fail, "no answer to the RequestSession within the patience"),
+            Heard::Silent => rule.finding(
+                Verdict::Fail,
+                "no answer to the RequestSession within the patience",
+            ),
         },
     };
     transport.close();
@@ -1107,7 +1185,10 @@ fn authorize_bad_token<T: Transport, C: Clock>(
         supplemental_authorization: BTreeMap::new(),
     };
     let finding = match send(&mut transport, 1, &bad) {
-        Err(why) => rule.finding(Verdict::NotChecked, format!("the Authorize could not be sent: {why}")),
+        Err(why) => rule.finding(
+            Verdict::NotChecked,
+            format!("the Authorize could not be sent: {why}"),
+        ),
         Ok(()) => match hear(&mut transport, clock) {
             Heard::Authorized { header, success, .. } => {
                 if success {
@@ -1152,7 +1233,10 @@ fn authorize_bad_token<T: Transport, C: Clock>(
             }
             Heard::Exception { code, message, .. } => rule.finding(
                 Verdict::Fail,
-                format!("{} ({message}) instead of an AuthorizeResponse (§5.3.7)", named(code)),
+                format!(
+                    "{} ({message}) instead of an AuthorizeResponse (§5.3.7)",
+                    named(code)
+                ),
             ),
             Heard::Opened => rule.finding(Verdict::Fail, "an OpenSession came for an Authorize"),
             Heard::Closed(why) => rule.finding(
@@ -1181,18 +1265,29 @@ fn authorize_challenges<T: Transport, C: Clock>(
         supplemental_authorization: BTreeMap::new(),
     };
     let finding = match send(&mut transport, 1, &empty) {
-        Err(why) => rule.finding(Verdict::NotChecked, format!("the Authorize could not be sent: {why}")),
+        Err(why) => rule.finding(
+            Verdict::NotChecked,
+            format!("the Authorize could not be sent: {why}"),
+        ),
         Ok(()) => match hear(&mut transport, clock) {
-            Heard::Authorized { success, challenges, .. } => {
+            Heard::Authorized {
+                success, challenges, ..
+            } => {
                 let sorted = |list: &[String]| {
                     let mut out: Vec<String> = list.iter().map(|c| c.trim().to_string()).collect();
                     out.sort();
                     out
                 };
                 if success {
-                    rule.finding(Verdict::Fail, "AuthorizeResponse with success true for an Authorize without credentials")
+                    rule.finding(
+                        Verdict::Fail,
+                        "AuthorizeResponse with success true for an Authorize without credentials",
+                    )
                 } else if challenges.is_empty() {
-                    rule.finding(Verdict::Fail, "AuthorizeResponse with success false, and no challenge")
+                    rule.finding(
+                        Verdict::Fail,
+                        "AuthorizeResponse with success false, and no challenge",
+                    )
                 } else {
                     match advertised {
                         Some(details) if sorted(details) != sorted(&challenges) => rule.finding(
@@ -1214,7 +1309,10 @@ fn authorize_challenges<T: Transport, C: Clock>(
             }
             Heard::Exception { code, message, .. } => rule.finding(
                 Verdict::Fail,
-                format!("{} ({message}) instead of an AuthorizeResponse (§5.3.7)", named(code)),
+                format!(
+                    "{} ({message}) instead of an AuthorizeResponse (§5.3.7)",
+                    named(code)
+                ),
             ),
             Heard::Opened => rule.finding(Verdict::Fail, "an OpenSession came for an Authorize"),
             Heard::Closed(why) => rule.finding(
@@ -1234,7 +1332,8 @@ mod tests {
 
     #[test]
     fn the_text_of_an_element_is_found_whatever_its_prefix() {
-        let xml = "<a:Citation><a:Title>one</a:Title><a:Creation>2026-01-01T00:00:00Z</a:Creation></a:Citation>";
+        let xml =
+            "<a:Citation><a:Title>one</a:Title><a:Creation>2026-01-01T00:00:00Z</a:Creation></a:Citation>";
         assert_eq!(text_of(xml, "Title").as_deref(), Some("one"));
         assert_eq!(text_of(xml, "Creation").as_deref(), Some("2026-01-01T00:00:00Z"));
         assert_eq!(text_of(xml, "LastUpdate"), None);

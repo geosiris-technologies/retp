@@ -41,8 +41,8 @@ use retp_proto::negotiate::Negotiated;
 use retp_proto::wire::{Delivery, Place};
 use retp_types::datatypes::MessageHeader;
 
-pub mod certification_writes;
 pub mod certification_reads;
+pub mod certification_writes;
 pub mod checks;
 pub mod exchanges;
 pub mod growing;

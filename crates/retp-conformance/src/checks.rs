@@ -134,7 +134,10 @@ pub fn run_with<K: Session>(
     // not an excuse (`certification_writes`).
     report
         .findings
-        .extend(crate::certification_writes::open_session_findings(&negotiated, rest));
+        .extend(crate::certification_writes::open_session_findings(
+            &negotiated,
+            rest,
+        ));
 
     report.exchanges.extend(client.exchanges());
     progress(&report);
@@ -673,7 +676,14 @@ pub fn run_with<K: Session>(
     // --- Every other read an agreed protocol has, on what the store holds -------
     crate::reads::run(client, &mut seen, &mut report, chosen.as_deref(), &resources);
     crate::certification_writes::deleted_invalid_uri(client, &mut seen, &mut report);
-    crate::certification_reads::run(client, &mut seen, &mut report, chosen.as_deref(), &spaces, &resources);
+    crate::certification_reads::run(
+        client,
+        &mut seen,
+        &mut report,
+        chosen.as_deref(),
+        &spaces,
+        &resources,
+    );
 
     report.exchanges.extend(client.exchanges());
     progress(&report);
@@ -801,7 +811,9 @@ pub fn run_with<K: Session>(
     } else {
         report.findings.extend(wire_findings(&seen));
     }
-    report.findings.push(crate::certification_reads::exception_shape(&seen, rest));
+    report
+        .findings
+        .push(crate::certification_reads::exception_shape(&seen, rest));
     // Each time the session was opened again after a timeout, said.
     report.notes.extend(client.renewals());
     report.requests = Report::requests_of(&seen.calls);

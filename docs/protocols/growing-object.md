@@ -178,22 +178,25 @@ with retp.connect(URL, token=TOKEN) as session:
 
 `get_parts_by_range(uri, interval, overlapping=False, format="xml")` asks for the parts
 inside an interval. With `overlapping=True` the store also returns a part that only
-overlaps it (section 11.2.2.1, page 242). It returns `(parts, ended_by)`.
+overlaps it (section 11.2.2.1, page 242). It returns the parts, `{uid: bytes}`.
 
-**Check `ended_by`.** A store limits the parts it sends to its `MaxResponseCount`
+**A range cut short raises.** A store limits the parts it sends to its `MaxResponseCount`
 capability (section 11.2.3, page 249) and, when the range holds more, stops its answer
 with the error `ERESPONSECOUNT_EXCEEDED` (`30`) **after the parts it sent**
-(section 11.2.1.4, page 231). The parts are real and the range is **not whole**, so
-the error is returned beside them, never dropped: it is `None` when the answer is
-whole, and the failure (`{"kind", "code", "name", "description", "message"}`) when it
-is cut short. An interval with no part gives an empty `parts` and no error.
+(section 11.2.1.4, page 231). The parts are real but the range is **not whole**, so the
+call raises `retp.Incomplete`: `.report["parts"]` holds what came and
+`.report["ended_by"]` the failure (`{"kind", "code", "name", "description", "message"}`).
+An interval with no part gives an empty dictionary.
 
 ```python
 # doc-example: skip (open-etp-server offers no GrowingObject protocol)
 with retp.connect(URL, token=TOKEN) as session:
-    parts, ended_by = session.get_parts_by_range(GROWING, INTERVAL)
-    if ended_by:                      # the store stopped early: ask again from the last part
+    try:
+        parts = session.get_parts_by_range(GROWING, INTERVAL)
+    except retp.Incomplete as err:    # the store stopped early: ask again from the last part
+        ended_by = err.report["ended_by"]
         print("not the whole range:", ended_by["code"], ended_by["name"], ended_by["message"])
+        parts = err.report["parts"]
     for uid, data in parts.items():
         print(uid, len(data))
 ```
@@ -293,8 +296,9 @@ stays alive).
 | `journal`, `resume` | a JSON Lines file of each part sent and its answer; with `resume=True` the parts it records as acknowledged are left out |
 | `format` | the format of the parts (`"xml"`) |
 
-It returns a report, and **a write that stops is a report, never an exception**, so
-that the count of what went through is not lost:
+It returns a report when the write is whole. **A write that is not whole raises
+`retp.Incomplete`**, and the same report is in `.report`, so that the count of what
+went through is not lost:
 
 ```text
 {"sent", "acknowledged", "refused", "skipped", "batches",
@@ -304,8 +308,10 @@ that the count of what went through is not lost:
  "complete"}   # true only when it stopped cleanly and no part was refused
 ```
 
-**Check `complete`.** With `keep_going=True` a run can end cleanly after refusals; an
-iterable that raises ends the write as `failed` with its words in `detail`. What stops
+A write is not whole when it stopped on a refusal or a failure, or when, with
+`keep_going=True`, it ended cleanly after refusals; an iterable that raises ends the
+write as `failed` with its words in `detail` (a `KeyboardInterrupt` is raised again,
+after the writer stopped). What stops
 a write from starting raises (a journal that does not open, a bad option, a session
 without `writing=True`).
 
@@ -317,16 +323,18 @@ def stations():
                "data": f"<TrajectoryStation uid='md-{md}'><Md uom='ft'>{md}</Md></TrajectoryStation>"}
 
 with retp.connect(URL, token=TOKEN, writing=True) as session:
-    report = session.write_parts(GROWING, stations(), batch_size=10, period=0.5,
-                                 journal="sent.jsonl")
-    if not report["complete"]:
+    try:
+        report = session.write_parts(GROWING, stations(), batch_size=10, period=0.5,
+                                     journal="sent.jsonl")
+    except retp.Incomplete as err:
+        report = err.report
         print(report["stopped"], report["detail"], report["refusal"])
 ```
 
-`Session.write_rows(uri, lines, rows="jsonl" | "csv", parts="xml" | "trajectory-station",
+`Session.write_rows(uri, lines, row_format="jsonl" | "csv", part_format="xml" | "trajectory-station",
 ...)` is the same over **rows of text** (the lines an iterable gives; `None` is "nothing
-yet", and `end_line` names a line that ends the write). With `parts="xml"` each row
-carries the XML of a part; with `parts="trajectory-station"` each row carries the
+yet", and `end_line` names a line that ends the write). With `part_format="xml"` each row
+carries the XML of a part; with `part_format="trajectory-station"` each row carries the
 numbers of a WITSML 2.1 trajectory station (`md`, `incl`, `azi`) and the library builds
 the XML, with `md_uom`, `angle_uom` and `station_type`. A row that is not a part ends the
 write as `failed`, naming its line. It takes the keywords of `write_parts` too.
@@ -336,7 +344,7 @@ write as `failed`, naming its line. It takes the keywords of `write_parts` too.
 rows = ['{"md": 1000.0, "incl": 2.5, "azi": 140.0}',
         '{"md": 1010.0, "incl": 2.6, "azi": 141.0}']
 with retp.connect(URL, token=TOKEN, writing=True) as session:
-    report = session.write_rows(GROWING, rows, parts="trajectory-station",
+    report = session.write_rows(GROWING, rows, part_format="trajectory-station",
                                 md_uom="ft", angle_uom="dega")
     assert report["complete"], report
 ```
@@ -350,7 +358,7 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
 | `ValueError` | a uid or a URI given twice, an interval that is not an interval, no part given: refused before anything is sent |
 | `retp.ServerError` | `replace_parts_by_range` refused (`32` `EINVALID_OPERATION`, `12` `ELIMIT_EXCEEDED`, `6` `EREQUEST_DENIED`...); a singular error of the store. Its `.code`, `.name` and `.description` say which |
 | entries of `errors` | the plural calls: `{"kind", "code", "name", "description", "message"}` for each uid or URI the store did not take (`11` `ENOT_FOUND`, `23` `EUPDATEGROWINGOBJECT_DENIED`...) |
-| `ended_by` of `get_parts_by_range` | the answer was cut short (`30` `ERESPONSECOUNT_EXCEEDED`): the range is not whole |
+| `retp.Incomplete` | `get_parts_by_range`: the answer was cut short (`30` `ERESPONSECOUNT_EXCEEDED`), the range is not whole; `write_parts`, `write_rows`: the write is not whole. `.report` holds what went through |
 
 ## Examples that run
 
@@ -383,9 +391,9 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
                 raise AssertionError(f"{name}: a server without protocol 6 must refuse by name")
 ```
 
-The continuous writers: a write that cannot start raises; one that starts and stops is
-a report. Against a server without protocol 6, either answer is a refusal, never a
-silent success:
+The continuous writers: a write that cannot start raises; one that starts and stops
+raises `retp.Incomplete` with its report. Against a server without protocol 6, either
+answer is a refusal, never a silent success:
 
 ```python
 with retp.connect(URL, token=TOKEN, writing=True) as session:
@@ -394,9 +402,11 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
             report = session.write_parts(GROWING, [("md-1000", b"<TrajectoryStation/>")])
         except retp.NotSent as err:
             print("refused by name:", err)
+        except retp.Incomplete as err:
+            assert not err.report["complete"], err.report
+            print(err.report["stopped"], err.report["detail"])
         else:
-            assert not report["complete"], report
-            print(report["stopped"], report["detail"])
+            raise AssertionError(f"a write without protocol 6 must be refused: {report}")
 ```
 
 A read-only session refuses to write, by name, before anything else:

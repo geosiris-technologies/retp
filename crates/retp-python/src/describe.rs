@@ -229,6 +229,8 @@ pub fn probe_failure(error: ProbeError) -> Failure {
 /// library's `native::fetch_server_capabilities`, with the warnings `connect` would give about the
 /// connection. The URL is the ETP WebSocket's; REST has no such document.
 pub fn probe(options: ConnectOptions) -> Result<(ServerInfo, Vec<String>), Failure> {
+    // Before the URL is named in any message.
+    crate::session::refuse_url_credentials(&options.url)?;
     let url = &options.url;
     if options.rest || !(url.starts_with("ws://") || url.starts_with("wss://")) {
         return Err(Failure::bad_argument(format!(

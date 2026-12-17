@@ -40,8 +40,9 @@ dictionary each:
 `custom_data` holds what the store attached (an OSDU store puts `owners`, `viewers`,
 `legaltags` there, as lists of strings). A value of a kind the bridge does not turn
 into a plain Python value is not turned into something else: its key is named in
-`notes`. A list that the store cut short with an error raises `retp.ServerError`; it
-is not returned as if it were complete.
+`notes`. A list that the store cut short with an error raises `retp.Incomplete`, with
+what arrived in `.report["dataspaces"]` and the error in `.report["ended_by"]`; it is not
+returned as if it were complete.
 
 ## `PutDataspaces`: `put_dataspaces`
 
@@ -131,7 +132,8 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
 |---|---|
 | `retp.Unsupported` | the session was opened without `writing=True` and you asked to put or delete |
 | `ValueError` | a `custom_data` value of a kind the bridge does not carry, or no dataspace given |
-| `retp.ServerError` | the store answered `ProtocolException` for the whole request (for example `6` `EREQUEST_DENIED`, `27` `EAUTHORIZATION_REQUIRED`), or cut a listing short |
+| `retp.ServerError` | the store answered `ProtocolException` for the whole request (for example `6` `EREQUEST_DENIED`, `27` `EAUTHORIZATION_REQUIRED`) |
+| `retp.Incomplete` | the store cut a listing short with an error (`.report["ended_by"]`) |
 | an entry of `errors` | the store refused one dataspace: `kind` names the exception class the same failure raises |
 
 ```python

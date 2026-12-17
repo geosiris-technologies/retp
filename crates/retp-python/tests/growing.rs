@@ -538,7 +538,7 @@ fn a_missing_part_is_its_own_error_and_the_others_come_back() {
 
 /// A request that names a uid twice is refused before anything leaves: one key would carry two
 /// questions.
-/// Break: in `growing::refuse_repeated`, drop the `seen.insert` check - the call goes out and the
+/// Break: in `session::refuse_repeated`, drop the `seen.insert` check - the call goes out and the
 /// assertion on the kind fails.
 #[test]
 fn a_uid_given_twice_is_refused_before_anything_is_sent() {
@@ -897,4 +897,28 @@ fn a_row_choice_the_library_does_not_know_is_refused_by_name() {
     };
     assert!(rows.parser().unwrap_err().message.contains("csv"));
     assert!(RowChoices::default().parser().is_ok());
+}
+
+/// What `Incomplete` says of a write that did not complete: the stop, its words, the counts.
+/// Break: drop the `detail` from `incomplete_words` - the second assertion fails.
+#[test]
+fn an_incomplete_write_says_why_in_words() {
+    let (mut client, _) = session(None);
+    put_growing_headers(&mut client, &[header()]).unwrap();
+    let mut items = vec![Ok(Polled::Item(new_part("a", 0.0, 10.0)))].into_iter();
+    let mut source = Feed(move || match items.next() {
+        Some(item) => item,
+        None => Err(SourceFault::Io("the feed fell".into())),
+    });
+    let report = write_parts(&mut client, GROWN, &mut source, &fast()).unwrap();
+    assert!(!report.complete);
+    let words = report.incomplete_words();
+    assert!(
+        words.contains("stopped (failed)") && words.contains("the feed fell"),
+        "{words}"
+    );
+    assert!(
+        words.contains("1 sent") && words.contains("1 acknowledged"),
+        "{words}"
+    );
 }

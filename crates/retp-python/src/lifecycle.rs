@@ -53,6 +53,22 @@ pub enum Attempt<E> {
     Made(Result<(), E>),
 }
 
+/// What a call to end a subscription came to, from what the session layer answered: the outer
+/// failure is the session's (it could not be used), the inner the ending's own.
+///
+/// A session that is **gone** ([`Kind::ConnectionLost`]: closed, or unusable after a panic) is a
+/// request that cannot be made *and* a subscription that is dead: it counts as made, so the
+/// subscription is marked closed and the caller is told the connection is lost - instead of
+/// leaving a subscription "open" on a session that no longer exists, which no later `close()`
+/// could ever end. Any other refusal (a busy session) leaves it open to try again.
+pub fn attempt_of(outcome: Result<Result<(), Failure>, Failure>) -> Attempt<Failure> {
+    match outcome {
+        Err(gone) if gone.kind == Kind::ConnectionLost => Attempt::Made(Err(gone)),
+        Err(not_made) => Attempt::NotMade(not_made),
+        Ok(made) => Attempt::Made(made),
+    }
+}
+
 /// End what `cell` holds, once: `None` in the cell means it is ended already, and `end` is not
 /// called. The cell is cleared **after** the attempt, and only if the attempt was made - so a
 /// busy session leaves the subscription open, and a second `close()` tries again, instead of
@@ -79,6 +95,22 @@ pub fn end_once<T: Clone, E>(cell: &Mutex<Option<T>>, end: impl FnOnce(T) -> Att
 /// (Python only chains it). A close that failed after a block that went well is raised.
 pub fn exit_outcome(in_flight: bool, closed: Result<(), Failure>) -> Result<(), Failure> {
     if in_flight { Ok(()) } else { closed }
+}
+
+/// The live session a subscription call needs, or why there is none: a session that was
+/// **closed** is [`Kind::ConnectionLost`] (open a new one; a subscription made on it ended with
+/// it), and a session that is open but is not a live one (REST) is [`needs_live`]'s refusal.
+/// The two were one `Unsupported` refusal naming REST, which told the caller of a closed session
+/// something false.
+pub fn live_of<'a, T>(closed: bool, live: Option<&'a T>, what: &str) -> Result<&'a T, Failure> {
+    if closed {
+        return Err(Failure {
+            kind: Kind::ConnectionLost,
+            message: format!("{what}: the session is closed (open a new one)"),
+            code: None,
+        });
+    }
+    live.ok_or_else(|| needs_live(what))
 }
 
 /// The refusal of a subscription call on a session that is not a live one (REST).

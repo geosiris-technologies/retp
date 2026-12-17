@@ -347,11 +347,7 @@ impl ConnectOptions {
     /// none.
     pub fn endpoint(self) -> Result<(Endpoint, Vec<String>), Failure> {
         self.check_transport()?;
-        if self.at_once == Some(0) {
-            return Err(Failure::bad_argument(
-                "at_once must be at least 1 (1 sends the requests one after the other)",
-            ));
-        }
+        check_at_once(self.at_once)?;
         let credentials = if self.token_source.is_some() {
             if self.login_given() {
                 return Err(Failure::bad_argument(
@@ -402,6 +398,7 @@ impl ConnectOptions {
     /// `Server::open_rest`), refused by name rather than ignored.
     fn check_transport(&self) -> Result<(), Failure> {
         let url = &self.url;
+        refuse_url_credentials(url)?;
         let websocket = url.starts_with("ws://") || url.starts_with("wss://");
         let http = url.starts_with("http://") || url.starts_with("https://");
         match (self.rest, websocket, http) {
@@ -413,19 +410,7 @@ impl ConnectOptions {
             (false, _, _) => Err(Failure::bad_argument(format!(
                 "{url}: an ETP WebSocket URL is ws:// or wss:// (with rest=True, the REST API's http:// or https://)"
             ))),
-            (true, _, true) => {
-                for (name, given) in [
-                    ("keepalive", self.keepalive_seconds.is_some()),
-                    ("types", !self.types.is_empty()),
-                ] {
-                    if given {
-                        return Err(Failure::bad_argument(format!(
-                            "{name} means nothing over REST: there is no session to negotiate or keep alive"
-                        )));
-                    }
-                }
-                Ok(())
-            }
+            (true, _, true) => refuse_for_rest(self.keepalive_seconds, &self.types),
             (true, _, _) => Err(Failure::bad_argument(format!(
                 "{url}: rest=True takes the REST API's URL (https://.../api/reservoir-ddms/v2), not a WebSocket's"
             ))),
@@ -447,6 +432,45 @@ impl ConnectOptions {
         };
         Ok(Some(login.obtain().map_err(login_failure)?.credentials))
     }
+}
+
+/// A URL that carries credentials (`wss://user:pass@host`) is refused by name, before it is used
+/// or shown. The URL appears in `repr`, in `Session.url` and in error messages: a secret never
+/// goes in it. The rule is the catalogue's (`retp_catalog::has_credentials`), and the message
+/// does not repeat the URL, which is what holds the credentials.
+pub(crate) fn refuse_url_credentials(url: &str) -> Result<(), Failure> {
+    if retp_catalog::has_credentials(url) {
+        return Err(Failure::bad_argument(
+            "the URL carries credentials (user:password@host): a URL is shown in messages, so a secret never goes in it; \
+             give the token, or user and password, as arguments of connect",
+        ));
+    }
+    Ok(())
+}
+
+/// `at_once` is at least 1 (1 sends the requests one after the other): the one check, for
+/// `connect` and for a server of the catalogue (`crate::named`).
+pub(crate) fn check_at_once(at_once: Option<usize>) -> Result<(), Failure> {
+    if at_once == Some(0) {
+        return Err(Failure::bad_argument(
+            "at_once must be at least 1 (1 sends the requests one after the other)",
+        ));
+    }
+    Ok(())
+}
+
+/// What only an ETP session has - a keepalive, a list of types to negotiate - is refused by name
+/// over REST, where there is no session: the one check, for `connect` and for a server of the
+/// catalogue (`crate::named`).
+pub(crate) fn refuse_for_rest(keepalive: Option<u64>, types: &[String]) -> Result<(), Failure> {
+    for (name, given) in [("keepalive", keepalive.is_some()), ("types", !types.is_empty())] {
+        if given {
+            return Err(Failure::bad_argument(format!(
+                "{name} means nothing over REST: there is no session to negotiate or keep alive"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Why no credentials came out, as the failure a caller acts on. The
@@ -505,6 +529,28 @@ pub struct DataspaceRow {
     /// The keys of `customData` whose value is of a kind plain JSON does not
     /// carry, named rather than dropped.
     pub notes: Vec<String>,
+}
+
+/// A listing, and how it ended: what arrived (`items`), and the error that cut the answer short
+/// (`ended_by`), `None` when the server ended it normally. A listing with an `ended_by` is **not
+/// the whole list**: the bridge raises `Incomplete`, with `items` in its report, and never
+/// returns it as if it were complete.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listing<T> {
+    /// What arrived before the answer ended.
+    pub items: T,
+    /// The server's error that ended the answer early, in words naming the list.
+    pub ended_by: Option<Failure>,
+}
+
+/// The failure that says a list (`what`) was cut short by a server's error.
+fn cut_short(what: &str, ended_by: Option<ErrorInfo>) -> Option<Failure> {
+    ended_by.map(|error| {
+        Failure::server(
+            error.code,
+            format!("the {what} list was cut short: {}", error.message),
+        )
+    })
 }
 
 /// A resource, as listed (`Discovery` protocol, `GetResources`).
@@ -1216,6 +1262,11 @@ impl Session {
         &self.warnings
     }
 
+    /// Whether `close` was called: the session has no connection any more.
+    pub fn is_closed(&self) -> bool {
+        self.remote.is_none()
+    }
+
     /// The live session, when this is one (an ETP WebSocket); `None` over REST.
     pub fn live(&self) -> Option<&retp_client::live::LiveSession> {
         match &self.remote {
@@ -1245,17 +1296,15 @@ impl Session {
 
     /// The dataspaces of the store. `retp_client::list_dataspaces`.
     ///
-    /// An answer a server cut short with an error is **refused**, not returned
-    /// as if it were the whole list.
-    pub fn dataspaces(&mut self) -> Result<Vec<DataspaceRow>, Failure> {
+    /// An answer a server cut short with an error says so in [`Listing::ended_by`]: what
+    /// arrived is kept, and the caller does not take it for the whole list (the Python bridge
+    /// raises `Incomplete`).
+    pub fn dataspaces(&mut self) -> Result<Listing<Vec<DataspaceRow>>, Failure> {
         let list = list_dataspaces(self.remote()?)?;
-        if let Some(error) = list.ended_by {
-            return Err(Failure::server(
-                error.code,
-                format!("the dataspace list was cut short: {}", error.message),
-            ));
-        }
-        Ok(list.items.into_iter().map(dataspace_row).collect())
+        Ok(Listing {
+            ended_by: cut_short("dataspace", list.ended_by),
+            items: list.items.into_iter().map(dataspace_row).collect(),
+        })
     }
 
     /// The resources under a dataspace (a path or a URI) or an object.
@@ -1274,7 +1323,7 @@ impl Session {
         edges: bool,
         count: bool,
         active_status: Option<ActiveStatusKind>,
-    ) -> Result<Resources, Failure> {
+    ) -> Result<Listing<Resources>, Failure> {
         if depth < 1 {
             return Err(Failure::bad_argument("depth must be at least 1"));
         }
@@ -1289,72 +1338,27 @@ impl Session {
             active_status,
         };
         let list = list_resources(self.remote()?, &query)?;
-        if let Some(error) = list.ended_by {
-            return Err(Failure::server(
-                error.code,
-                format!("the resource list was cut short: {}", error.message),
-            ));
-        }
-        Ok(Resources {
-            resources: list.resources.into_iter().map(resource_row).collect(),
-            edges: list
-                .edges
-                .into_iter()
-                .map(|edge| EdgeRow {
-                    source_uri: edge.source_uri,
-                    target_uri: edge.target_uri,
-                    relationship_kind: format!("{:?}", edge.relationship_kind),
-                })
-                .collect(),
+        Ok(Listing {
+            ended_by: cut_short("resource", list.ended_by),
+            items: Resources {
+                resources: list.resources.into_iter().map(resource_row).collect(),
+                edges: list
+                    .edges
+                    .into_iter()
+                    .map(|edge| EdgeRow {
+                        source_uri: edge.source_uri,
+                        target_uri: edge.target_uri,
+                        relationship_kind: format!("{:?}", edge.relationship_kind),
+                    })
+                    .collect(),
+            },
         })
     }
 
-    /// Objects by canonical URI. `retp_client::get_data_objects` in `xml`, then
-    /// `energyml_etp_store::read_object` (the registry), then
-    /// `energyml_core::json::write_string`.
-    ///
-    /// A server that answers in another format is **refused by name** for that
-    /// object, not guessed at.
+    /// Objects by canonical URI: [`read_objects`] on this session's connection.
     pub fn get_objects(&mut self, uris: &[String]) -> Result<Objects, Failure> {
-        if uris.is_empty() {
-            return Err(Failure::bad_argument("no URI given"));
-        }
         let registry = self.registry.clone();
-        let mut answers = get_data_objects(self.remote()?, uris, "xml")?;
-        let mut out = Objects {
-            found: Vec::new(),
-            failed: Vec::new(),
-        };
-        // In the order asked.
-        for uri in uris {
-            match answers.remove(uri) {
-                None => out.failed.push((
-                    uri.clone(),
-                    Failure::new(
-                        Kind::AnswerRefused,
-                        "the server's answer does not mention this URI",
-                    ),
-                )),
-                Some(Err(error)) => out
-                    .failed
-                    .push((uri.clone(), Failure::server(error.code, error.message))),
-                Some(Ok(object)) if object.format != "xml" => out.failed.push((
-                    uri.clone(),
-                    Failure::unsupported(format!(
-                        "the server sent this object as `{}`; only `xml` is read by this bridge for now",
-                        object.format
-                    )),
-                )),
-                Some(Ok(object)) => match read_object(&registry, ReadMode::Tolerant, uri, &object.data) {
-                    Ok((read, notes)) => match energyml_core::json::write_string(read.as_reflect(), false) {
-                        Ok(json) => out.found.push((uri.clone(), Fetched { json, notes })),
-                        Err(why) => out.failed.push((uri.clone(), Failure::local(why))),
-                    },
-                    Err(why) => out.failed.push((uri.clone(), Failure::local(why))),
-                },
-            }
-        }
-        Ok(out)
+        read_objects(self.remote()?, &registry, uris)
     }
 
     fn require_writing(&self, what: &str) -> Result<(), Failure> {
@@ -1665,7 +1669,7 @@ impl Session {
         scope: &str,
         count: bool,
         empty: bool,
-    ) -> Result<Vec<SupportedTypeRow>, Failure> {
+    ) -> Result<Listing<Vec<SupportedTypeRow>>, Failure> {
         supported_types(self.remote()?, uri_or_path, scope, count, empty)
     }
 
@@ -1714,18 +1718,15 @@ impl Session {
         directory: &str,
         types: Vec<String>,
         format: &str,
-        batch: usize,
+        batch_size: usize,
         overwrite: bool,
-        retries: u32,
+        reconnect: u32,
     ) -> Result<DownloadSummary, Failure> {
         if directory.is_empty() {
             return Err(Failure::bad_argument("directory names no folder"));
         }
-        if batch == 0 {
-            return Err(Failure::bad_argument("batch must be at least 1"));
-        }
-        if retries == 0 {
-            return Err(Failure::bad_argument("retries must be at least 1"));
+        if batch_size == 0 {
+            return Err(Failure::bad_argument("batch_size must be at least 1"));
         }
         // A closed session is not opened again.
         self.remote()?;
@@ -1734,13 +1735,11 @@ impl Session {
             directory: PathBuf::from(directory),
             data_object_types: types,
             format: format.to_string(),
-            batch,
+            batch: batch_size,
             overwrite,
         };
-        let retry = Retry {
-            max_retries: retries,
-            ..Retry::default()
-        };
+        // `reconnect` is a push's: a new session at most that many times in a row, 0 never.
+        let retry = reconnecting(reconnect, Retry::default().first_pause);
         let recipe = &self.recipe;
         let mut connector = Reopen(|| open_remote(recipe, None));
         let mut setbacks = Vec::new();
@@ -1764,6 +1763,58 @@ fn identifiers(uri: &str, paths: &[String]) -> Vec<DataArrayIdentifier> {
             path_in_resource: path.clone(),
         })
         .collect()
+}
+
+/// Objects by canonical URI on any blocking client: `retp_client::get_data_objects` in `xml`,
+/// then `energyml_etp_store::read_object` (the registry), then `energyml_core::json::write_string`.
+/// [`Session::get_objects`] calls it, and `tests/operations.rs` runs it on a client whose other
+/// end is a server in memory.
+///
+/// A URI given twice, or none, is refused by name before anything is sent ([`refuse_repeated`]):
+/// the answer is keyed by URI, and the object would otherwise be both in the objects and in the
+/// errors. A server that answers in another format is **refused by name** for that object, not
+/// guessed at.
+pub fn read_objects<K: Blocking>(
+    client: &mut K,
+    registry: &Registry,
+    uris: &[String],
+) -> Result<Objects, Failure> {
+    refuse_repeated("URI", uris)?;
+    let mut answers = get_data_objects(client, uris, "xml")?;
+    let mut out = Objects {
+        found: Vec::new(),
+        failed: Vec::new(),
+    };
+    // In the order asked.
+    for uri in uris {
+        match answers.remove(uri) {
+            None => out.failed.push((
+                uri.clone(),
+                Failure::new(
+                    Kind::AnswerRefused,
+                    "the server's answer does not mention this URI",
+                ),
+            )),
+            Some(Err(error)) => out
+                .failed
+                .push((uri.clone(), Failure::server(error.code, error.message))),
+            Some(Ok(object)) if object.format != "xml" => out.failed.push((
+                uri.clone(),
+                Failure::unsupported(format!(
+                    "the server sent this object as `{}`; only `xml` is read by this bridge for now",
+                    object.format
+                )),
+            )),
+            Some(Ok(object)) => match read_object(registry, ReadMode::Tolerant, uri, &object.data) {
+                Ok((read, notes)) => match energyml_core::json::write_string(read.as_reflect(), false) {
+                    Ok(json) => out.found.push((uri.clone(), Fetched { json, notes })),
+                    Err(why) => out.failed.push((uri.clone(), Failure::local(why))),
+                },
+                Err(why) => out.failed.push((uri.clone(), Failure::local(why))),
+            },
+        }
+    }
+    Ok(out)
 }
 
 /// A read-only session cannot write: a named refusal rather than the server's
@@ -1814,16 +1865,18 @@ pub struct ChannelRecords {
     pub failed: Vec<(String, Failure)>,
 }
 
-/// The same URI twice in one keyed request would be one key in the answer:
-/// refused by name, rather than one of the two reported as unanswered.
-fn refuse_repeats(uris: &[String]) -> Result<(), Failure> {
-    if uris.is_empty() {
-        return Err(Failure::bad_argument("no URI given"));
+/// The same item twice in one keyed request would be one key in the answer: refused by name,
+/// rather than one of the two reported as unanswered; so is a request for nothing. `what` names
+/// the item (`URI`, `uid`, `part`). **The one rule** for every plural call, the GrowingObject ones
+/// included (`crate::growing` calls this).
+pub(crate) fn refuse_repeated(what: &str, items: &[String]) -> Result<(), Failure> {
+    if items.is_empty() {
+        return Err(Failure::bad_argument(format!("no {what} given")));
     }
     let mut seen = std::collections::BTreeSet::new();
-    for uri in uris {
-        if !seen.insert(uri.as_str()) {
-            return Err(Failure::bad_argument(format!("{uri} is given twice")));
+    for item in items {
+        if !seen.insert(item.as_str()) {
+            return Err(Failure::bad_argument(format!("{what} `{item}` is given twice")));
         }
     }
     Ok(())
@@ -1864,7 +1917,7 @@ pub fn delete_objects<K: Blocking>(
     uris: &[String],
     prune_contained: bool,
 ) -> Result<Outcomes<Vec<String>>, Failure> {
-    refuse_repeats(uris)?;
+    refuse_repeated("URI", uris)?;
     let answers = delete_data_objects(client, uris, prune_contained)?;
     Ok(in_order(uris, answers))
 }
@@ -2005,6 +2058,41 @@ pub fn parse_split(name: Option<&str>) -> Result<Split, Failure> {
         Some(other) => Err(Failure::bad_argument(format!(
             "split `{other}` is not one of halve, single (or None, to stop at a refused island)"
         ))),
+    }
+}
+
+/// What `format=` and the older `json=` of `push`, `push_epc` and `plan_push` come to: the same
+/// word as everywhere else in the bridge (`xml` or `json`), the published `json=True` kept as an
+/// alias that is said to be deprecated. Giving both is refused by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PushFormat {
+    /// Send JSON Energistics (what the Reservoir DDMS REST API takes) instead of XML.
+    pub json: bool,
+    /// The caller used the deprecated `json=`: the bridge raises a `DeprecationWarning`.
+    pub deprecated_json: bool,
+}
+
+/// Read `format=` (`xml`, `json`, or `None` for the default, `xml`) and the deprecated `json=`.
+pub fn push_format(format: Option<&str>, json: Option<bool>) -> Result<PushFormat, Failure> {
+    match (format, json) {
+        (Some(_), Some(_)) => Err(Failure::bad_argument(
+            "give `format` (\"xml\" or \"json\"), or the deprecated `json`, not both",
+        )),
+        (Some("xml"), None) | (None, None) => Ok(PushFormat {
+            json: false,
+            deprecated_json: false,
+        }),
+        (Some("json"), None) => Ok(PushFormat {
+            json: true,
+            deprecated_json: false,
+        }),
+        (Some(other), None) => Err(Failure::bad_argument(format!(
+            "format `{other}` is not \"xml\" or \"json\""
+        ))),
+        (None, Some(json)) => Ok(PushFormat {
+            json,
+            deprecated_json: true,
+        }),
     }
 }
 
@@ -2177,7 +2265,7 @@ pub fn create_dataspaces<K: Blocking>(
 ) -> Result<Outcomes<String>, Failure> {
     let spaces = dataspaces_to_put(dataspaces, custom_data)?;
     let uris: Vec<String> = spaces.iter().map(|space| space.uri.clone()).collect();
-    refuse_repeats(&uris)?;
+    refuse_repeated("URI", &uris)?;
     let answers = put_dataspaces(client, &spaces)?;
     Ok(in_order(&uris, answers))
 }
@@ -2189,7 +2277,7 @@ pub fn remove_dataspaces<K: Blocking>(
     dataspaces: &[String],
 ) -> Result<Outcomes<String>, Failure> {
     let uris: Vec<String> = dataspaces.iter().map(|given| dataspace_uri(given)).collect();
-    refuse_repeats(&uris)?;
+    refuse_repeated("URI", &uris)?;
     let answers = delete_dataspaces(client, &uris)?;
     Ok(in_order(&uris, answers))
 }
@@ -2280,15 +2368,15 @@ pub fn array_infos<K: Blocking>(client: &mut K, uri: &str, paths: &[String]) -> 
 /// `retp_client::list_supported_types`. The library refuses, before sending,
 /// any scope but `sources` and `targets`.
 ///
-/// An answer a server cut short with an error is **refused**, not returned as
-/// if it were the whole list.
+/// An answer a server cut short with an error says so in [`Listing::ended_by`], with what
+/// arrived: it is not returned as if it were the whole list.
 pub fn supported_types<K: Blocking>(
     client: &mut K,
     uri_or_path: &str,
     scope: &str,
     count: bool,
     empty: bool,
-) -> Result<Vec<SupportedTypeRow>, Failure> {
+) -> Result<Listing<Vec<SupportedTypeRow>>, Failure> {
     let list = list_supported_types(
         client,
         &dataspace_uri(uri_or_path),
@@ -2296,28 +2384,25 @@ pub fn supported_types<K: Blocking>(
         count,
         empty,
     )?;
-    if let Some(error) = list.ended_by {
-        return Err(Failure::server(
-            error.code,
-            format!("the supported-type list was cut short: {}", error.message),
-        ));
-    }
-    Ok(list
-        .items
-        .into_iter()
-        .map(|one| SupportedTypeRow {
-            data_object_type: one.data_object_type,
-            object_count: one.object_count,
-            relationship_kind: format!("{:?}", one.relationship_kind),
-        })
-        .collect())
+    Ok(Listing {
+        ended_by: cut_short("supported-type", list.ended_by),
+        items: list
+            .items
+            .into_iter()
+            .map(|one| SupportedTypeRow {
+                data_object_type: one.data_object_type,
+                object_count: one.object_count,
+                relationship_kind: format!("{:?}", one.relationship_kind),
+            })
+            .collect(),
+    })
 }
 
 /// The channels at these URIs (a log, a channel set, a channel):
 /// `retp_client::channels::channel_metadata`, each record in its Avro JSON
 /// encoding (`retp_avro::Avro::to_json`).
 pub fn channels<K: Blocking>(client: &mut K, uris: &[String]) -> Result<ChannelRecords, Failure> {
-    refuse_repeats(uris)?;
+    refuse_repeated("URI", uris)?;
     let answers = channel_metadata(client, uris)?;
     let mut out = ChannelRecords {
         found: Vec::new(),
@@ -2662,6 +2747,30 @@ impl DownloadSummary {
             setbacks,
             complete,
         }
+    }
+}
+
+impl DownloadSummary {
+    /// Why this download is not complete, in words (the message of `Incomplete`): the files it
+    /// did write stay, and the same call goes on from them.
+    pub fn incomplete_words(&self) -> String {
+        let mut said = vec![format!(
+            "{} of {} listed object(s) written, {} already there",
+            self.written, self.listed, self.already_there
+        )];
+        if !self.failed.is_empty() {
+            said.push(format!(
+                "{} object(s) the store answered with an error",
+                self.failed.len()
+            ));
+        }
+        if !self.unnamed.is_empty() {
+            said.push(format!("{} listed URI(s) name no object", self.unnamed.len()));
+        }
+        if let Some(why) = &self.listing_cut_short {
+            said.push(format!("the listing was cut short: {}", why.message));
+        }
+        format!("the download is not complete: {}", said.join("; "))
     }
 }
 

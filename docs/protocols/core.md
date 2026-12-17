@@ -351,6 +351,6 @@ or event of the bridge shows it.
 A request often has an answer in several messages (a "multipart" answer: the
 resources of a dataspace, the objects of a large read). The library reads them all,
 in order, and returns one list or dictionary, or the error that cut the answer
-short (a list that a store cut short with an error is raised as `retp.ServerError`,
+short (a list that a store cut short with an error is raised as `retp.Incomplete`,
 never returned as if it were complete). A message too large for the WebSocket is sent
 in `Chunk` messages: see [Store](store.md).

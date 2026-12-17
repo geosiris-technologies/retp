@@ -12,7 +12,6 @@
 //!
 //! Concurrency (issue #33) is not part of this: one session, one request at a time.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use retp_avro::Avro;
@@ -25,7 +24,7 @@ use retp_client::growing::writer::{
 use retp_client::growing::{self, md_interval};
 use retp_types::datatypes::object::{DataObject, IndexInterval, ObjectPart, Resource};
 
-use crate::session::{Failure, Outcomes, Session, in_order, refuse_unless_writing};
+use crate::session::{Failure, Outcomes, Session, in_order, refuse_repeated, refuse_unless_writing};
 
 // ---------------------------------------------------------------------------
 // What crosses
@@ -85,19 +84,6 @@ pub struct PartsRange {
     /// `ERESPONSECOUNT_EXCEEDED` (30) after `MaxResponseCount` parts, say: the parts above are
     /// real, and the range is **not** whole. Never dropped.
     pub ended_by: Option<Failure>,
-}
-
-fn refuse_repeated(what: &str, items: &[String]) -> Result<(), Failure> {
-    if items.is_empty() {
-        return Err(Failure::bad_argument(format!("no {what} given")));
-    }
-    let mut seen = BTreeSet::new();
-    for item in items {
-        if !seen.insert(item.as_str()) {
-            return Err(Failure::bad_argument(format!("{what} `{item}` is given twice")));
-        }
-    }
-    Ok(())
 }
 
 fn object_parts(parts: &[(String, Vec<u8>)]) -> Vec<ObjectPart> {
@@ -404,6 +390,21 @@ pub struct WriteSummary {
     pub refusal: Option<(String, Failure)>,
     /// `WriteReport::is_complete`: the writer stopped cleanly and no part was refused.
     pub complete: bool,
+}
+
+impl WriteSummary {
+    /// Why this write is not complete, in words (the message of `Incomplete`): what was sent
+    /// before the stop is real, and the report says how many.
+    pub fn incomplete_words(&self) -> String {
+        let how = match &self.detail {
+            Some(detail) => format!("stopped ({}): {detail}", self.stopped),
+            None => format!("stopped ({})", self.stopped),
+        };
+        format!(
+            "the write is not complete, {how}; {} sent, {} acknowledged, {} refused",
+            self.sent, self.acknowledged, self.refused
+        )
+    }
 }
 
 /// A source of parts from a closure (the bridge's Python iterator, a test's list).

@@ -9,7 +9,9 @@ use std::sync::Mutex;
 
 use retp_python::lifecycle::{Attempt, end_once};
 use retp_python::session::Kind;
-use retp_python::streams::{Ending, channels_from_json, channels_opened, unsubscribed_channels};
+use retp_python::streams::{
+    Ending, channels_from_json, channels_opened, end_unless_stale, unsubscribed_channels,
+};
 use retp_types::datatypes::{ErrorInfo, Uuid};
 
 fn channel(id: i64) -> String {
@@ -147,4 +149,37 @@ fn a_channels_ending_keeps_its_ids_until_it_was_attempted() {
     assert_eq!(second, Ok(()));
     assert_eq!(seen, Some(Ending::Channels(vec![4, 5], 9u8)));
     assert_eq!(*cell.lock().unwrap(), None);
+}
+
+/// A subscription made on an earlier connection is ended without a request: its route numbers a
+/// route of another session, and ending it on the new connection would remove a different
+/// subscription's route (the numbers restart in each connection).
+/// Break: call `end` whatever `owns` says in `end_unless_stale` - the first assertion fails.
+#[test]
+fn a_subscription_of_an_earlier_connection_is_ended_without_a_request() {
+    let mut asked = false;
+    let stale = Ending::Streaming(1u32);
+    end_unless_stale(
+        &stale,
+        |_| false,
+        || {
+            asked = true;
+            Ok(())
+        },
+    )
+    .expect("counts as ended");
+    assert!(!asked, "nothing is sent for a route this connection did not make");
+
+    let own = Ending::Notifications(Uuid([1; 16]), 2u32);
+    end_unless_stale(
+        &own,
+        |route| route == 2,
+        || {
+            asked = true;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(asked);
+    assert_eq!(*own.route(), 2);
 }

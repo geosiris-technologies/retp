@@ -45,12 +45,15 @@ impl LiveSession {
 
     /// End a subscription (`UnsubscribeNotifications`) and its route. The route is removed
     /// whatever the server answers: after this call nothing more is sent to the destination.
-    /// The `Ok` is the store's reason (`SubscriptionEnded`), the inner error its refusal.
+    /// The `Ok` is the store's reason (`SubscriptionEnded`), the inner error its refusal. A route
+    /// another live session made (before a reconnection, say) is refused by name
+    /// ([`ClientError::Invalid`]), and nothing is sent.
     pub fn unsubscribe_from(
         &self,
         subscription: Uuid,
         route: RouteId,
     ) -> Result<Result<String, ErrorInfo>, ClientError> {
+        self.refuse_foreign(route)?;
         let mut client = self.client().clone();
         let outcome = self.block_on(unsubscribe_notifications(&mut client, subscription));
         self.unroute(route);

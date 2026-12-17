@@ -60,12 +60,14 @@ impl LiveSession {
     /// End a subscription to parts (`UnsubscribePartNotification`, 7) and its route. The route is
     /// removed whatever the store answers. The `Ok` is the store's reason
     /// (`PartSubscriptionEnded`), the inner error its refusal (`ENOT_FOUND` for a uuid it does
-    /// not know). To subscribe again, a **new** request uuid (section 12.2.1.2 point 5.a).
+    /// not know). To subscribe again, a **new** request uuid (section 12.2.1.2 point 5.a). A route
+    /// another live session made is refused by name ([`ClientError::Invalid`]), nothing sent.
     pub fn unsubscribe_parts_from(
         &self,
         subscription: Uuid,
         route: RouteId,
     ) -> Result<Result<String, ErrorInfo>, ClientError> {
+        self.refuse_foreign(route)?;
         let mut client = self.client().clone();
         let outcome = self.block_on(unsubscribe_parts(&mut client, subscription));
         self.unroute(route);

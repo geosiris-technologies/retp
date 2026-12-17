@@ -41,8 +41,9 @@ The answer is a list, one dictionary per type:
   "relationship_kind": "Primary"}, ...]
 ```
 
-A list that the store cut short with an error raises `retp.ServerError`; it is never
-returned as if it were complete.
+A list that the store cut short with an error raises `retp.Incomplete`, with what arrived
+in `.report["types"]` and the error in `.report["ended_by"]`; it is never returned as if it
+were complete.
 
 ### Errors
 
@@ -50,7 +51,8 @@ returned as if it were complete.
 |---|---|
 | `retp.NotSent` | `scope` is any name but `targets` and `sources`: the library refuses before sending, since the store would |
 | `retp.NotSent` | the store offers no SupportedTypes protocol |
-| `retp.ServerError` | the store answered `ProtocolException` (for example `9` `EINVALID_URI`, `11` `ENOT_FOUND`), or cut the list short |
+| `retp.ServerError` | the store answered `ProtocolException` (for example `9` `EINVALID_URI`, `11` `ENOT_FOUND`) |
+| `retp.Incomplete` | the store cut the list short with an error (`.report["ended_by"]`) |
 
 ## Examples
 

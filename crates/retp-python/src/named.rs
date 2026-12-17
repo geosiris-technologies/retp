@@ -23,7 +23,7 @@ use retp_catalog::{
 use retp_client::ExtraHeaders;
 use retp_client::native::Endpoint;
 
-use crate::session::{Failure, Kind, Session, Shape};
+use crate::session::{Failure, Kind, Session, Shape, check_at_once, refuse_for_rest};
 
 /// What a Python call says when it names a server: the keywords of `connect` that still mean
 /// something, since the entry holds the URL and the login.
@@ -158,22 +158,9 @@ pub fn prepare(
     // What only an ETP session has is refused by name when the caller asks for it over REST, and
     // left out when it is the entry's own (the entry describes its ETP side).
     if rest {
-        for (word, given) in [
-            ("keepalive", call.keepalive.is_some()),
-            ("types", !call.types.is_empty()),
-        ] {
-            if given {
-                return Err(Failure::bad_argument(format!(
-                    "{word} means nothing over REST: there is no session to negotiate or keep alive"
-                )));
-            }
-        }
+        refuse_for_rest(call.keepalive, &call.types)?;
     }
-    if call.at_once == Some(0) {
-        return Err(Failure::bad_argument(
-            "at_once must be at least 1 (1 sends the requests one after the other)",
-        ));
-    }
+    check_at_once(call.at_once)?;
     let opened = resolved.obtain_endpoint().map_err(catalog_failure)?;
     let warnings = opened
         .notes

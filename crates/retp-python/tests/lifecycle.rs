@@ -3,7 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use retp_python::lifecycle::{Attempt, end_once, exit_outcome, lock_session, needs_live};
+use retp_python::lifecycle::{
+    Attempt, attempt_of, end_once, exit_outcome, live_of, lock_session, needs_live,
+};
 use retp_python::session::{Failure, Kind};
 
 #[test]
@@ -99,4 +101,42 @@ fn the_refusal_on_a_session_that_is_not_live_names_the_caller() {
         failure.message
     );
     assert!(needs_live("subscribe").message.starts_with("subscribe needs"));
+}
+
+/// A subscription call on a session that was closed says the connection is gone - it used to say
+/// "the REST API sends no notifications", which was false.
+/// Break: ignore `closed` in `live_of` - the first assertion fails (`Unsupported`).
+#[test]
+fn a_closed_session_is_a_lost_connection_not_a_rest_one() {
+    let none: Option<&u8> = None;
+    let closed = live_of(true, none, "ending a subscription").unwrap_err();
+    assert_eq!(closed.kind, Kind::ConnectionLost);
+    assert!(closed.message.contains("closed"), "{}", closed.message);
+    let rest = live_of(false, none, "subscribe").unwrap_err();
+    assert_eq!(rest.kind, Kind::Unsupported);
+    assert_eq!(*live_of(false, Some(&7u8), "subscribe").unwrap(), 7);
+}
+
+/// Ending a subscription of a session that is gone marks it closed (and raises), a busy session
+/// leaves it open to try again.
+/// Break: send a `ConnectionLost` to `Attempt::NotMade` in `attempt_of` - the subscription stays
+/// "open" for ever and the cell assertion fails.
+#[test]
+fn ending_on_a_gone_session_counts_as_made_and_on_a_busy_one_does_not() {
+    let gone = |kind| {
+        Err::<Result<(), Failure>, Failure>(Failure {
+            kind,
+            message: "x".into(),
+            code: None,
+        })
+    };
+    let cell = Mutex::new(Some(3u8));
+    let outcome = end_once(&cell, |_| attempt_of(gone(Kind::ConnectionLost)));
+    assert_eq!(outcome.unwrap_err().kind, Kind::ConnectionLost);
+    assert_eq!(*cell.lock().unwrap(), None, "closed: its session is gone");
+
+    let cell = Mutex::new(Some(3u8));
+    let outcome = end_once(&cell, |_| attempt_of(gone(Kind::Busy)));
+    assert_eq!(outcome.unwrap_err().kind, Kind::Busy);
+    assert_eq!(*cell.lock().unwrap(), Some(3), "busy: still open");
 }

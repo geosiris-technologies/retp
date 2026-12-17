@@ -46,6 +46,7 @@ pub use expand::{Accepts, Expanded, Grammar, LOGIN_OPTIONS, expand};
 pub use observe::{Connection, Observed, observe};
 pub use resolve::{Description, Opened, Overrides, ReferenceLine, Resolved};
 pub use secret::{OsSecrets, RefStatus, Secret, SecretError, SecretRef, SecretSource};
+pub use util::has_credentials;
 
 use std::path::PathBuf;
 

@@ -21,7 +21,7 @@ use retp_avro::Role;
 use retp_client::live::{Callback, Filter, JsonLines, LiveSession, LiveSettings, Queue};
 use retp_client::native::{Connect, Endpoint};
 use retp_client::notifications::{Watch, uuid_text};
-use retp_client::{Clock, SystemClock, asynchronous, reading_client};
+use retp_client::{ClientError, Clock, SystemClock, asynchronous, reading_client};
 use retp_proto::connection::{Connection, Declined, Event, Handled, Handler, Responder};
 use retp_proto::negotiate::{Offer, ProtocolOffer};
 use retp_proto::probe;
@@ -472,5 +472,46 @@ fn a_destination_returning_an_error_does_not_break_the_session() {
             "a request still answers after the destination failed"
         );
         session.close("done").expect("the session closes");
+    });
+}
+
+/// Routes are numbered from 1 in each live session. A route kept past a reconnection (it was made
+/// by the old session) must not end the route the new session numbered the same: the new session
+/// refuses it by name, sends nothing, and keeps its own routes.
+/// Break: make `Routing::owns` always true and `RouteId` ignore its owner (compare the number
+/// alone) - the stale route removes the new session's route, and the notification never arrives.
+#[test]
+fn a_route_of_another_live_session_is_refused_and_removes_none_of_ours() {
+    within(|| {
+        let old_server = start_server();
+        let old = open(&old_server);
+        let new_server = start_server();
+        let new = open(&new_server);
+        let (old_queue, _old_arrivals) = Queue::bounded(16);
+        let stale = old.route(Filter::Subscription(SUBSCRIPTION), Arc::new(old_queue));
+        let (queue, arrivals) = Queue::bounded(16);
+        let fresh = new.route(Filter::Subscription(SUBSCRIPTION), Arc::new(queue));
+
+        assert!(old.owns(stale) && new.owns(fresh));
+        assert!(
+            !new.owns(stale),
+            "a route of the old session is not the new session's"
+        );
+        assert_ne!(stale, fresh, "the same number in two sessions is two routes");
+
+        let refused = new.unsubscribe_from(SUBSCRIPTION, stale);
+        assert!(
+            matches!(refused, Err(ClientError::Invalid(_))),
+            "refused by name, nothing sent: {refused:?}"
+        );
+        new.unroute(stale);
+
+        subscribe(&new);
+        let event = arrivals
+            .recv_timeout(ARRIVAL)
+            .expect("the new session's route is still there");
+        assert!(is_the_change(&event), "{event:?}");
+        old.close("done").expect("the old session closes");
+        new.close("done").expect("the new session closes");
     });
 }

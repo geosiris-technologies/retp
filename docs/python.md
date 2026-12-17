@@ -9,6 +9,9 @@ The distribution and the import are both named `retp`. The earlier pure-Python
 projects (`etpclient`, `etpproto`, `etptypes` on PyPI) are separate and remain
 available.
 
+For each ETP protocol the bridge offers, with an example of every message, see
+[ETP protocols by example](protocols/README.md).
+
 ## Install
 
 ```

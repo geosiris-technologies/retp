@@ -19,22 +19,22 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
-use retp_client::{CredentialSource, Transaction};
 use retp_client::arrays::Decoded;
 use retp_client::login::Choice;
 use retp_client::notifications::uuid_text;
 use retp_client::resume::Came;
+use retp_client::{CredentialSource, Transaction};
 
 use crate::describe::{NegotiatedInfo, ProtocolRow, ServerInfo, Values, code_name};
 use crate::lifecycle::{exit_outcome, lock_session, needs_live};
 use crate::named::{NamedCall, open_named};
-use crate::tokens::{Ask, FnSource, Given, lasts_of};
 use crate::session::{
-    ArrayInfos, ArrayRead, ArrayToPut, ChannelRecords, ConnectOptions, CustomValue, DataspaceRow,
-    DownloadSummary, Failure, IslandRow, Kind, Objects, Outcomes, PushChoices, PushPlan, PushReport,
-    PutValues, ResourceRow, Resources, Session, SupportedTypeRow, parse_active_status, parse_split, pause_of, plan_epc,
-    ArrayEvent, ChangesRow, PrefetchRow, PushEvent,
+    ArrayEvent, ArrayInfos, ArrayRead, ArrayToPut, ChangesRow, ChannelRecords, ConnectOptions, CustomValue,
+    DataspaceRow, DownloadSummary, Failure, IslandRow, Kind, Objects, Outcomes, PrefetchRow, PushChoices,
+    PushEvent, PushPlan, PushReport, PutValues, ResourceRow, Resources, Session, SupportedTypeRow,
+    parse_active_status, parse_split, pause_of, plan_epc,
 };
+use crate::tokens::{Ask, FnSource, Given, lasts_of};
 use energyml_etp_store::push::{Cause, Diagnosis};
 
 // The exception tree. One class per thing a caller does differently (see
@@ -804,7 +804,12 @@ impl PySession {
     /// [array info]}, "without_json": {uri: xml}, "missing": [uri]}`. `arrays=False` leaves the
     /// arrays out.
     #[pyo3(signature = (uris, *, arrays = true))]
-    fn prefetch<'py>(&self, py: Python<'py>, uris: Vec<String>, arrays: bool) -> PyResult<Bound<'py, PyDict>> {
+    fn prefetch<'py>(
+        &self,
+        py: Python<'py>,
+        uris: Vec<String>,
+        arrays: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
         let found = py
             .detach(|| self.session()?.prefetch(&uris, arrays))
             .map_err(failed)?;
@@ -2220,7 +2225,7 @@ fn negotiated_into_py<'py>(py: Python<'py>, one: &NegotiatedInfo) -> PyResult<Bo
     out.set_item("formats", &one.formats)?;
     out.set_item("compression", &one.compression)?;
     out.set_item("max_message", one.max_message)?;
-    out.set_item("header_extensions", &one.header_extensions)?;
+    out.set_item("header_extensions", one.header_extensions)?;
     out.set_item("capabilities", values_into_dict(py, &one.capabilities)?)?;
     out.set_item("ignored", &one.ignored)?;
     out.set_item("deviations", &one.deviations)?;
@@ -2281,7 +2286,10 @@ fn prefetch_into_py<'py>(py: Python<'py>, one: &PrefetchRow) -> PyResult<Bound<'
         row.set_item("dimensions", &info.dimensions)?;
         row.set_item("logical", &info.logical)?;
         row.set_item("transport", &info.transport)?;
-        row.set_item("preferred_subarray_dimensions", &info.preferred_subarray_dimensions)?;
+        row.set_item(
+            "preferred_subarray_dimensions",
+            &info.preferred_subarray_dimensions,
+        )?;
         match arrays.get_item(uri)? {
             Some(list) => list.cast_into::<PyList>()?.append(row)?,
             None => {
@@ -2315,9 +2323,17 @@ fn token_source_of(callable: Py<PyAny>) -> Arc<dyn CredentialSource> {
                 Ask::Token => None,
                 Ask::Refused => Some("refused"),
             };
-            let answer = callable
-                .call1(py, (argument,))
-                .map_err(|error| format!("the token source raised {}: {}", error.get_type(py).name().map(|n| n.to_string()).unwrap_or_default(), error.value(py)))?;
+            let answer = callable.call1(py, (argument,)).map_err(|error| {
+                format!(
+                    "the token source raised {}: {}",
+                    error
+                        .get_type(py)
+                        .name()
+                        .map(|n| n.to_string())
+                        .unwrap_or_default(),
+                    error.value(py)
+                )
+            })?;
             let answer = answer.bind(py);
             if let Ok(token) = answer.extract::<String>() {
                 return Ok(Given { token, lasts: None });

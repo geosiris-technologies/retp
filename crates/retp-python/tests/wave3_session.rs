@@ -24,8 +24,8 @@ use retp_python::tokens::{FnSource, Given};
 use retp_types::datatypes::data_array_types::{DataArrayIdentifier, DataArrayMetadata};
 use retp_types::datatypes::object::{ActiveStatusKind, DeletedResource};
 use retp_types::datatypes::{
-    AnyArrayType, AnyLogicalArrayType, Contact, DataValue, DataValueItem, ServerCapabilities, SupportedDataObject,
-    SupportedProtocol, Version,
+    AnyArrayType, AnyLogicalArrayType, Contact, DataValue, DataValueItem, ServerCapabilities,
+    SupportedDataObject, SupportedProtocol, Version,
 };
 
 fn options(url: &str) -> ConnectOptions {
@@ -61,7 +61,10 @@ fn a_refused_header_never_shows_its_value() {
 
     let mut bad_name = options("wss://etp.example.org/");
     bad_name.headers = vec![("bad name".to_string(), "v".to_string())];
-    assert_eq!(bad_name.endpoint().expect_err("a space in a name").kind, Kind::BadArgument);
+    assert_eq!(
+        bad_name.endpoint().expect_err("a space in a name").kind,
+        Kind::BadArgument
+    );
 }
 
 /// A token source replaces the token and the other logins: giving both is refused, by name.
@@ -110,8 +113,14 @@ fn an_error_code_is_named_when_the_specification_names_it() {
 #[test]
 fn the_active_status_filter_takes_two_words() {
     assert_eq!(parse_active_status(None).unwrap(), None);
-    assert_eq!(parse_active_status(Some("Active")).unwrap(), Some(ActiveStatusKind::Active));
-    assert_eq!(parse_active_status(Some("INACTIVE")).unwrap(), Some(ActiveStatusKind::Inactive));
+    assert_eq!(
+        parse_active_status(Some("Active")).unwrap(),
+        Some(ActiveStatusKind::Active)
+    );
+    assert_eq!(
+        parse_active_status(Some("INACTIVE")).unwrap(),
+        Some(ActiveStatusKind::Inactive)
+    );
     let refused = parse_active_status(Some("dormant")).unwrap_err();
     assert_eq!(refused.kind, Kind::BadArgument);
     assert!(
@@ -197,13 +206,28 @@ fn a_report_carries_its_conflicts() {
 /// to another (the names are the keys Python callbacks switch on).
 #[test]
 fn push_progress_is_told_in_the_librarys_numbers() {
-    let planned = PushEvent::of(Progress::Planned { islands: 3, objects: 9 });
-    assert_eq!(planned, PushEvent::Planned { islands: 3, objects: 9 });
+    let planned = PushEvent::of(Progress::Planned {
+        islands: 3,
+        objects: 9,
+    });
+    assert_eq!(
+        planned,
+        PushEvent::Planned {
+            islands: 3,
+            objects: 9
+        }
+    );
     assert_eq!(planned.name(), "planned");
     let sent = PushEvent::of(Progress::Sent { island: 1, of: 3 });
-    assert_eq!((sent.name(), sent), ("sent", PushEvent::Sent { island: 1, of: 3 }));
+    assert_eq!(
+        (sent.name(), sent),
+        ("sent", PushEvent::Sent { island: 1, of: 3 })
+    );
     let split = PushEvent::of(Progress::Split { island: 2, into: 4 });
-    assert_eq!((split.name(), split), ("split", PushEvent::Split { island: 2, into: 4 }));
+    assert_eq!(
+        (split.name(), split),
+        ("split", PushEvent::Split { island: 2, into: 4 })
+    );
     assert_eq!(PushEvent::Setback("x".into()).name(), "setback");
 }
 
@@ -225,7 +249,10 @@ fn array_progress_is_told_in_the_librarys_numbers() {
         }
     );
     let read = ArrayEvent::of(ArrayProgress::Read { done: 1, total: 4 });
-    assert_eq!((read.name(), read), ("read", ArrayEvent::Read { done: 1, total: 4 }));
+    assert_eq!(
+        (read.name(), read),
+        ("read", ArrayEvent::Read { done: 1, total: 4 })
+    );
     let written = ArrayEvent::of(ArrayProgress::Written {
         path: "p".into(),
         done: 2,
@@ -258,7 +285,10 @@ fn changes_cross_with_what_was_deleted() {
     assert!(row.written.is_empty());
     assert_eq!(row.deleted.len(), 1);
     assert_eq!(row.deleted[0].deleted_time, 77);
-    assert_eq!(row.deleted[0].custom_data, vec![("why".to_string(), "\"cleanup\"".to_string())]);
+    assert_eq!(
+        row.deleted[0].custom_data,
+        vec![("why".to_string(), "\"cleanup\"".to_string())]
+    );
 }
 
 /// Objects and XML cross as text, arrays by the URI of the object that holds them, the missing
@@ -289,7 +319,10 @@ fn a_prefetch_crosses_as_text_and_refuses_what_is_not() {
         missing: vec!["eml:///gone".into()],
     };
     let row = prefetch_row(found).expect("text");
-    assert_eq!(row.objects, vec![("eml:///a".to_string(), r#"{"x":1}"#.to_string())]);
+    assert_eq!(
+        row.objects,
+        vec![("eml:///a".to_string(), r#"{"x":1}"#.to_string())]
+    );
     assert_eq!(row.arrays.len(), 1);
     assert_eq!(row.arrays[0].0, "eml:///a");
     assert_eq!(row.arrays[0].1.dimensions, vec![2, 3]);
@@ -322,9 +355,12 @@ fn how_long_a_renewed_token_lasts() {
 
 fn announced() -> ServerCapabilities {
     let mut capabilities = BTreeMap::new();
-    capabilities.insert("MaxWebSocketMessagePayloadSize".to_string(), DataValue {
-        item: DataValueItem::Long(4096),
-    });
+    capabilities.insert(
+        "MaxWebSocketMessagePayloadSize".to_string(),
+        DataValue {
+            item: DataValueItem::Long(4096),
+        },
+    );
     ServerCapabilities {
         application_name: "a-server".into(),
         application_version: "1.2".into(),
@@ -364,7 +400,10 @@ fn a_probe_reads_the_servers_words() {
     assert_eq!(info.application_name, "a-server");
     assert_eq!(info.contact[3], "ops@example.org");
     assert_eq!(info.compression, vec!["gzip".to_string()]);
-    assert_eq!(info.data_objects, vec!["resqml20.obj_Grid2dRepresentation".to_string()]);
+    assert_eq!(
+        info.data_objects,
+        vec!["resqml20.obj_Grid2dRepresentation".to_string()]
+    );
     assert_eq!(info.protocols.len(), 1);
     assert_eq!(info.protocols[0].protocol, 4);
     assert_eq!(info.protocols[0].version, (1, 2, 0, 0));

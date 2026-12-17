@@ -151,7 +151,9 @@ pub fn prepare(
         insecure: call.insecure,
         as_browser: false,
     };
-    let resolved = entry.resolve(name, secrets, &overrides).map_err(catalog_failure)?;
+    let resolved = entry
+        .resolve(name, secrets, &overrides)
+        .map_err(catalog_failure)?;
     let rest = resolved.rest();
     // What only an ETP session has is refused by name when the caller asks for it over REST, and
     // left out when it is the entry's own (the entry describes its ETP side).

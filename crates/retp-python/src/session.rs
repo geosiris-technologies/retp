@@ -43,9 +43,8 @@ use energyml_core::registry::{ReadMode, Registry};
 use energyml_etp_store::convert::arrays::{array_to_wire, booleans_to_wire};
 use energyml_etp_store::pack::{Packed, Saved, Wanted, pack, save_with};
 use energyml_etp_store::push::{
-    Budget, Diagnosis, Island, NoPlan, Options, Plan, Progress, Refusal, SkipReason, Skipped, Split, SplitIsland,
-    Stop,
-    WellKnown, WriteFormat, chosen, dry_run, push, push_resumable, reconnecting,
+    Budget, Diagnosis, Island, NoPlan, Options, Plan, Progress, Refusal, SkipReason, Skipped, Split,
+    SplitIsland, Stop, WellKnown, WriteFormat, chosen, dry_run, push, push_resumable, reconnecting,
 };
 use energyml_etp_store::{DEFAULT_MESSAGE, read_object};
 use energyml_storage::EpcStore;
@@ -65,12 +64,11 @@ use retp_client::notifications::{Changes, changes_since};
 use retp_client::rest::Prefetch;
 use retp_client::resume::{Came, Retry, RunError, RunEvent, Setback};
 use retp_client::{
-    Blocking, ClientError, CredentialSource, Ended, Opened, ResourceQuery, SourceError, Transaction, blocking,
-    commit_transaction,
-    custom_data_json, custom_data_strings, custom_data_value, dataspace_uri, delete_data_objects,
-    delete_dataspaces, get_data_objects, list_dataspaces, list_resources, list_supported_types,
-    plain_text_warning, put_dataspaces, reading_client, rollback_transaction, start_transaction,
-    writing_client,
+    Blocking, ClientError, CredentialSource, Ended, Opened, ResourceQuery, SourceError, Transaction,
+    blocking, commit_transaction, custom_data_json, custom_data_strings, custom_data_value, dataspace_uri,
+    delete_data_objects, delete_dataspaces, get_data_objects, list_dataspaces, list_resources,
+    list_supported_types, plain_text_warning, put_dataspaces, reading_client, rollback_transaction,
+    start_transaction, writing_client,
 };
 use retp_proto::connection::Resumable;
 use retp_proto::credentials::Credentials;
@@ -1143,7 +1141,8 @@ fn open_remote(recipe: &Recipe, lost: Option<Resumable>) -> Result<Remote, Failu
         // so a session opened this way answers `renew` by naming it, and `reauthorize` serves.)
         (Some(lost), Some(source)) => {
             let mut attempt = connect();
-            attempt.endpoint.credentials = Some(source.credentials().map_err(source_unavailable)?.credentials);
+            attempt.endpoint.credentials =
+                Some(source.credentials().map_err(source_unavailable)?.credentials);
             retp_client::live::LiveSession::connect_resuming(attempt, lost, settings)?
         }
     };
@@ -1262,6 +1261,10 @@ impl Session {
     /// The resources under a dataspace (a path or a URI) or an object.
     /// `retp_client::list_resources` with a `ResourceQuery`; the path is made
     /// a URI by `retp_client::dataspace_uri`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per keyword of the Python call"
+    )]
     pub fn resources(
         &mut self,
         uri_or_path: &str,

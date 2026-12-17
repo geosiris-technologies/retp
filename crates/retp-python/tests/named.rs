@@ -41,7 +41,10 @@ fn an_entry_becomes_an_endpoint_and_a_shape() {
     assert!(prepared.endpoint.credentials.is_some());
     assert_eq!(prepared.shape.keepalive, Some(20));
     assert_eq!(prepared.shape.at_once, Some(4));
-    assert_eq!(prepared.shape.types, vec!["resqml20.obj_Grid2dRepresentation".to_string()]);
+    assert_eq!(
+        prepared.shape.types,
+        vec!["resqml20.obj_Grid2dRepresentation".to_string()]
+    );
     assert!(!prepared.shape.rest && !prepared.shape.writing);
 }
 
@@ -59,7 +62,11 @@ fn a_secret_that_cannot_be_read_is_a_local_failure() {
         .err()
         .expect("unresolved");
     assert_eq!(refusal.kind, Kind::Local);
-    assert!(refusal.message.contains("NOT_SET_ANYWHERE"), "{}", refusal.message);
+    assert!(
+        refusal.message.contains("NOT_SET_ANYWHERE"),
+        "{}",
+        refusal.message
+    );
     assert!(!refusal.message.contains("tok-123"), "{}", refusal.message);
 }
 
@@ -73,13 +80,18 @@ fn a_protected_server_wants_its_name_for_a_write() {
     let mut writing = call("prod");
     writing.writing = true;
 
-    let refusal = prepare("prod", &entry, &secrets(), &writing).err().expect("not confirmed");
+    let refusal = prepare("prod", &entry, &secrets(), &writing)
+        .err()
+        .expect("not confirmed");
     assert_eq!(refusal.kind, Kind::BadArgument);
     assert!(refusal.message.contains("prod"), "{}", refusal.message);
 
     writing.confirm = Some("other".into());
     assert_eq!(
-        prepare("prod", &entry, &secrets(), &writing).err().expect("wrong name").kind,
+        prepare("prod", &entry, &secrets(), &writing)
+            .err()
+            .expect("wrong name")
+            .kind,
         Kind::BadArgument
     );
 
@@ -106,7 +118,9 @@ fn an_unprotected_server_takes_a_write() {
 fn an_offer_file_is_refused_by_name() {
     let mut entry = bearer("wss://etp.example.org/");
     entry.server.offer = Some("offer.json".into());
-    let refusal = prepare("x", &entry, &secrets(), &call("x")).err().expect("refused");
+    let refusal = prepare("x", &entry, &secrets(), &call("x"))
+        .err()
+        .expect("refused");
     assert_eq!(refusal.kind, Kind::Unsupported);
     assert!(refusal.message.contains("offer"), "{}", refusal.message);
 }

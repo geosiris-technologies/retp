@@ -338,6 +338,16 @@ pub struct WriteReport {
     pub stopped: Stop,
 }
 
+impl WriteReport {
+    /// Whether everything asked for was done and the store took everything
+    /// sent: the writer stopped cleanly ([`Stop::is_clean`]) **and** no part
+    /// was refused. A run with `keep_going` can stop cleanly after refusals,
+    /// which this says is not complete.
+    pub fn is_complete(&self) -> bool {
+        self.stopped.is_clean() && self.refused == 0
+    }
+}
+
 /// Put the header of a growing data object, **without parts**, before the
 /// first write (`PutGrowingDataObjectsHeader`, §11.2.1.5) - and say what the
 /// store answered. The header of an object the store holds already is
@@ -627,6 +637,29 @@ mod tests {
         assert_eq!(uids, vec![vec!["a"], vec!["b"], vec!["c"], vec!["d"]]);
         let runs = pieces(vec![part("a", 10), part("b", 10), part("c", 10)], 100);
         assert_eq!(runs.len(), 1);
+    }
+
+    /// A run that stopped cleanly after a refusal (`keep_going`) is not
+    /// complete.
+    /// Break: in `is_complete`, drop `&& self.refused == 0` - the second
+    /// assertion fails.
+    #[test]
+    fn a_clean_stop_after_a_refusal_is_not_complete() {
+        let mut report = WriteReport {
+            sent: 3,
+            acknowledged: 3,
+            refused: 0,
+            skipped: 0,
+            batches: 1,
+            stopped: Stop::SourceEnded,
+        };
+        assert!(report.is_complete());
+        report.acknowledged = 2;
+        report.refused = 1;
+        assert!(!report.is_complete());
+        report.refused = 0;
+        report.stopped = Stop::Failed("gone".into());
+        assert!(!report.is_complete());
     }
 
     /// A followed file gives whole lines only, and starts again when it is

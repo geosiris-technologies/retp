@@ -425,7 +425,7 @@ fn write_from<L: LineSource>(
         "{} part(s) sent in {} message(s): {} acknowledged, {} refused, {} left out; stopped: {why}",
         report.sent, report.batches, report.acknowledged, report.refused, report.skipped
     );
-    Ok(report.stopped.is_clean() && report.refused == 0)
+    Ok(report.is_complete())
 }
 
 fn index_text(value: &IndexValue) -> String {

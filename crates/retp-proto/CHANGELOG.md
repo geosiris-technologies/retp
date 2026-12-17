@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/geosiris-technologies/retp/compare/retp-proto-v0.5.0...retp-proto-v0.6.0) - 2026-12-17
+
+### Added
+
+- *(client)* growing data objects, protocols 6 and 7, continuous writing and watching
+
+### Fixed
+
+- *(conformance)* its own defects, and what the client tolerates is reported
+
 ## [0.4.0](https://github.com/geosiris-technologies/retp/compare/retp-proto-v0.3.0...retp-proto-v0.4.0) - 2026-11-19
 
 ### Added

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/geosiris-technologies/retp/compare/retp-cli-v0.5.0...retp-cli-v0.6.0) - 2026-12-17
+
+### Added
+
+- *(client)* WriteReport::is_complete, one place for what a complete write is
+- *(store)* pack::save, a downloaded package to disk
+- *(store)* push::Report::is_complete, used by the CLI
+- *(cli)* put-parts, get-parts, delete-parts, replace-parts, watch-parts, parts-changes
+
+### Other
+
+- *(client)* mark the new growing types non_exhaustive before their first release
+
 ## [0.5.0](https://github.com/geosiris-technologies/retp/compare/retp-cli-v0.4.0...retp-cli-v0.5.0) - 2026-12-03
 
 ### Added

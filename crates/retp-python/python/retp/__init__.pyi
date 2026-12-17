@@ -1,4 +1,4 @@
-from ._core import connect as connect, plan_push as plan_push, probe as probe, uri as uri
+from ._core import connect as connect, md_interval as md_interval, plan_push as plan_push, probe as probe, uri as uri
 from .errors import (
     AnswerRefused as AnswerRefused,
     AuthorizationNeeded as AuthorizationNeeded,
@@ -33,6 +33,7 @@ __all__ = [
     "Transaction",
     "Unsupported",
     "connect",
+    "md_interval",
     "plan_push",
     "probe",
     "uri",

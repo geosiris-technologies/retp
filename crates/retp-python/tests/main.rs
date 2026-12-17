@@ -12,6 +12,7 @@
 mod arrays_put;
 mod connect;
 mod errors;
+mod growing;
 mod lifecycle;
 mod named;
 mod operations;

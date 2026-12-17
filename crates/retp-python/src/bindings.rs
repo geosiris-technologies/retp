@@ -164,7 +164,7 @@ pub(crate) fn failure_into_py<'py>(py: Python<'py>, failure: &Failure) -> PyResu
 /// An EnergyML JSON text becomes a dictionary through Python's own `json`:
 /// rebuilding it key by key through pyo3 would be a second implementation of
 /// the conversion (`energyml-rust`'s bridge does the same).
-fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("json")?.call_method1("loads", (text,))
 }
 
@@ -519,7 +519,10 @@ fn download_into_py<'py>(py: Python<'py>, report: &DownloadSummary) -> PyResult<
 }
 
 /// `{uri: failure}` for the URIs of a plural call that did not go through.
-fn errors_into_py<'py>(py: Python<'py>, failed: &[(String, Failure)]) -> PyResult<Bound<'py, PyDict>> {
+pub(crate) fn errors_into_py<'py>(
+    py: Python<'py>,
+    failed: &[(String, Failure)],
+) -> PyResult<Bound<'py, PyDict>> {
     let errors = PyDict::new(py);
     for (uri, failure) in failed {
         errors.set_item(uri, failure_into_py(py, failure)?)?;
@@ -673,6 +676,16 @@ impl PySession {
     /// all that is asked of it.
     fn session_for_closing(&self) -> Result<MutexGuard<'_, Session>, Failure> {
         lock_session(&self.inner, true)
+    }
+
+    /// Run `f` on the session, taken as `session()` takes it (GrowingObject's bodies are in
+    /// `growing_py.rs`).
+    pub(crate) fn with_session<R>(
+        &self,
+        f: impl FnOnce(&mut Session) -> Result<R, Failure>,
+    ) -> Result<R, Failure> {
+        let mut guard = self.session()?;
+        f(&mut guard)
     }
 
     /// Run `f` on the live session; refused by name on any other (REST).
@@ -1539,9 +1552,244 @@ impl PySession {
         packed_into_py(py, packed)
     }
 
+    // ---- GrowingObject (6): the bodies are in `growing_py.rs`, the rules in `growing.rs` ----
+
+    /// The index of the parts of each growing data object (`GetPartsMetadata`): `(found, errors)`,
+    /// `found` mapping a URI to its `PartsMetadataInfo` as a dictionary in the ETP Avro JSON
+    /// encoding (`uri`, `name`, `index`, `customData`).
+    fn parts_metadata<'py>(
+        &self,
+        py: Python<'py>,
+        uris: Vec<String>,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        crate::growing_py::parts_metadata(self, py, uris)
+    }
+
+    /// Each growing data object without its parts (`GetGrowingDataObjectsHeader`), in an agreed
+    /// `format`: `(found, errors)`, `found` mapping a URI to `{"uri", "format", "data": bytes,
+    /// "resource": dict}`.
+    #[pyo3(signature = (uris, *, format = "xml"))]
+    fn growing_headers<'py>(
+        &self,
+        py: Python<'py>,
+        uris: Vec<String>,
+        format: &str,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        crate::growing_py::growing_headers(self, py, uris, format)
+    }
+
+    /// Add growing data objects, or replace their whole header (`PutGrowingDataObjectsHeader`):
+    /// `headers` is a list of `{"uri", "data", "name"?, "format"?}` (`data` bytes or str, the
+    /// object **without parts**; `format` defaults to `xml`). Returns `(written, errors)`; a store
+    /// that holds the object already answers `EUPDATEGROWINGOBJECT_DENIED` (23) for a header that
+    /// carries parts. Needs `writing=True`.
+    fn put_growing_headers<'py>(
+        &self,
+        py: Python<'py>,
+        headers: Vec<Bound<'py, PyAny>>,
+    ) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
+        crate::growing_py::put_growing_headers(self, py, headers)
+    }
+
+    /// Parts of the growing data object at `uri`, by uid (`GetParts`): `(found, errors)`, `found`
+    /// mapping a uid to its bytes.
+    #[pyo3(signature = (uri, uids, *, format = "xml"))]
+    fn get_parts<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        uids: Vec<String>,
+        format: &str,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        crate::growing_py::get_parts(self, py, uri, uids, format)
+    }
+
+    /// The parts of the growing data object at `uri` within `interval` (`GetPartsByRange`), an
+    /// `IndexInterval` dictionary or JSON text (`retp.md_interval` makes one), in the order they
+    /// arrived: `(parts, ended_by)`. `ended_by` is None, or the failure that cut the answer short
+    /// (`ERESPONSECOUNT_EXCEEDED`, say): the parts are real and the range is **not** whole.
+    /// `overlapping` brings a part that only overlaps the interval.
+    #[pyo3(signature = (uri, interval, *, overlapping = false, format = "xml"))]
+    fn get_parts_by_range<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        interval: &Bound<'py, PyAny>,
+        overlapping: bool,
+        format: &str,
+    ) -> PyResult<(Bound<'py, PyDict>, Option<Bound<'py, PyDict>>)> {
+        crate::growing_py::get_parts_by_range(self, py, uri, interval, overlapping, format)
+    }
+
+    /// Add or replace parts of the growing data object at `uri` (`PutParts`, an upsert, one
+    /// message): `parts` is `{uid: bytes or str}`. Returns `(written, errors)`. Needs
+    /// `writing=True`.
+    #[pyo3(signature = (uri, parts, *, format = "xml"))]
+    fn put_parts<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        parts: &Bound<'py, PyAny>,
+        format: &str,
+    ) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
+        crate::growing_py::put_parts(self, py, uri, parts, format)
+    }
+
+    /// Delete parts of the growing data object at `uri`, by uid (`DeleteParts`): `(deleted,
+    /// errors)`. The object itself goes with `delete_objects`. Needs `writing=True`.
+    fn delete_parts<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        uids: Vec<String>,
+    ) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
+        crate::growing_py::delete_parts(self, py, uri, uids)
+    }
+
+    /// Delete the parts within `interval` and put `parts` in their place, atomically
+    /// (`ReplacePartsByRange`): all of it or nothing, and a refusal raises `ServerError`. `parts`
+    /// empty or None deletes the range. Needs `writing=True`.
+    #[pyo3(signature = (uri, interval, parts = None, *, overlapping = false, format = "xml"))]
+    fn replace_parts_by_range<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        interval: &Bound<'py, PyAny>,
+        parts: Option<&Bound<'py, PyAny>>,
+        overlapping: bool,
+        format: &str,
+    ) -> PyResult<()> {
+        crate::growing_py::replace_parts_by_range(self, py, uri, interval, parts, overlapping, format)
+    }
+
+    /// The intervals of each growing data object that changed since `since` (UTC microseconds),
+    /// by URI (`GetChangeAnnotations`): `(found, errors)`, `found` mapping a URI to its
+    /// `ChangeResponseInfo` dictionary. An append at the end makes no annotation: compare the end
+    /// of `parts_metadata` as well.
+    #[pyo3(signature = (uris, since, *, latest_only = false))]
+    fn parts_changes<'py>(
+        &self,
+        py: Python<'py>,
+        uris: Vec<String>,
+        since: i64,
+        latest_only: bool,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        crate::growing_py::parts_changes(self, py, uris, since, latest_only)
+    }
+
+    /// Write the parts an iterable gives to the growing data object at `uri`, in batches
+    /// (`GrowingWriter`), until the iterable ends or a bound is reached. Each item is `{"uid",
+    /// "data", "index"?}` or `(uid, data)`; `None` means nothing yet (the writer listens, then
+    /// asks again). The header must exist (`put_growing_headers`). Returns `{"sent",
+    /// "acknowledged", "refused", "skipped", "batches", "stopped", "detail", "refusal",
+    /// "complete"}`: check `complete`. `journal` records each part and its answer; with
+    /// `resume=True` the parts it records acknowledged are left out. Seconds are floats.
+    /// Needs `writing=True`.
+    #[pyo3(signature = (uri, parts, *, format = "xml", batch_size = 1, batch_wait = 0.0, period = 0.0, idle_timeout = None, max_parts = None, max_duration = None, poll = 0.2, keep_going = false, journal = None, resume = false))]
+    #[allow(clippy::too_many_arguments)]
+    fn write_parts<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        parts: &Bound<'py, PyAny>,
+        format: &str,
+        batch_size: usize,
+        batch_wait: f64,
+        period: f64,
+        idle_timeout: Option<f64>,
+        max_parts: Option<usize>,
+        max_duration: Option<f64>,
+        poll: f64,
+        keep_going: bool,
+        journal: Option<PathBuf>,
+        resume: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let choices = crate::growing_py::write_choices(
+            format,
+            batch_size,
+            batch_wait,
+            period,
+            idle_timeout,
+            max_parts,
+            max_duration,
+            poll,
+            keep_going,
+            journal_text(journal)?,
+            resume,
+        );
+        crate::growing_py::write_parts(self, py, uri, parts, choices)
+    }
+
+    /// Write rows (lines of text an iterable gives) as parts: `rows` is `"jsonl"` (one JSON object
+    /// per line, or one line of XML) or `"csv"` (the first line names the columns); `parts` is
+    /// `"xml"` (the row carries the part) or `"trajectory-station"` (the row carries `md`, `incl`,
+    /// `azi`, and the station's XML is built with `md_uom`, `angle_uom`, `station_type`).
+    /// `end_line` ends the source; `created_at` fixes the `Creation` of the stations (UTC
+    /// microseconds). The rest is `write_parts`'s, and so is the answer. Needs `writing=True`.
+    #[pyo3(signature = (uri, lines, *, rows = "jsonl", parts = "xml", md_uom = "m", angle_uom = "dega", station_type = "MD INCL and AZI", end_line = None, created_at = None, format = "xml", batch_size = 1, batch_wait = 0.0, period = 0.0, idle_timeout = None, max_parts = None, max_duration = None, poll = 0.2, keep_going = false, journal = None, resume = false))]
+    #[allow(clippy::too_many_arguments)]
+    fn write_rows<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        lines: &Bound<'py, PyAny>,
+        rows: &str,
+        parts: &str,
+        md_uom: &str,
+        angle_uom: &str,
+        station_type: &str,
+        end_line: Option<String>,
+        created_at: Option<i64>,
+        format: &str,
+        batch_size: usize,
+        batch_wait: f64,
+        period: f64,
+        idle_timeout: Option<f64>,
+        max_parts: Option<usize>,
+        max_duration: Option<f64>,
+        poll: f64,
+        keep_going: bool,
+        journal: Option<PathBuf>,
+        resume: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let choices = crate::growing_py::write_choices(
+            format,
+            batch_size,
+            batch_wait,
+            period,
+            idle_timeout,
+            max_parts,
+            max_duration,
+            poll,
+            keep_going,
+            journal_text(journal)?,
+            resume,
+        );
+        let rows = crate::growing_py::row_choices(
+            parts,
+            rows,
+            md_uom,
+            angle_uom,
+            station_type,
+            end_line,
+            created_at,
+        );
+        crate::growing_py::write_rows(self, py, uri, lines, rows, choices)
+    }
+
     fn __repr__(&self) -> String {
         format!("Session({:?}, writing={})", self.url, self.writing)
     }
+}
+
+/// A journal path as text (the library takes it as a string; a path that is not text is refused).
+fn journal_text(path: Option<PathBuf>) -> PyResult<Option<String>> {
+    path.map(|path| {
+        path.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| PyValueError::new_err("journal is not a valid text path"))
+    })
+    .transpose()
 }
 
 /// A `customData` value from Python: a string, or a list (or tuple) of
@@ -1831,6 +2079,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(probe, module)?)?;
     module.add_function(wrap_pyfunction!(uri, module)?)?;
     module.add_function(wrap_pyfunction!(plan_push, module)?)?;
+    module.add_function(wrap_pyfunction!(crate::growing_py::md_interval, module)?)?;
     module.add("RetpError", py.get_type::<RetpError>())?;
     module.add("Unsupported", py.get_type::<Unsupported>())?;
     module.add("SessionRefused", py.get_type::<SessionRefused>())?;

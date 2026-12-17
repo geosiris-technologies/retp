@@ -669,6 +669,85 @@ not read as a `ChannelRangeInfo` raises `ValueError` naming it.
 Subscribing to channels, and ChannelStreaming, are under
 [Live subscriptions](#live-subscriptions-channels-streaming-parts).
 
+## Growing objects
+
+A growing data object (a WITSML trajectory, a wellbore geometry) is read and written one
+part at a time: GrowingObject, protocol 6. The session needs `writing=True` for the
+requests that write.
+
+```python
+interval = retp.md_interval(1000.0, 4000.0, "ft")          # both ends included
+
+found, errors = session.parts_metadata([growing_uri])       # index kind, unit, interval
+parts, cut = session.get_parts_by_range(growing_uri, interval)
+if cut:                                                     # the store stopped early
+    print("not the whole range:", cut["message"])
+for uid, data in parts.items():                             # uid -> bytes, in arrival order
+    print(uid, len(data))
+
+written, errors = session.put_parts(growing_uri, {"s1": b"<TrajectoryStation uid='s1'>...</TrajectoryStation>"})
+deleted, errors = session.delete_parts(growing_uri, ["s1"])
+session.replace_parts_by_range(growing_uri, interval, {"s2": new_xml})   # atomic
+```
+
+- `parts_metadata`, `growing_headers`, `get_parts`, `parts_changes` answer
+  `(found, errors)` like `delete_objects`: `found` maps a URI (or a uid) to what the store
+  said, `errors` maps the ones it did not take to `{"kind", "code", "message"}`. A
+  `PartsMetadataInfo` or a `ChangeResponseInfo` is a dictionary in the ETP Avro JSON encoding
+  (as channels are); a header is `{"uri", "format", "data", "resource"}`. `parts_changes`
+  takes `since` in UTC microseconds, as the store states times, and an append at the end of
+  the index makes no annotation: compare the end in `parts_metadata` too.
+- An interval is a dictionary in the ETP Avro JSON encoding of an `IndexInterval`, which
+  `retp.md_interval(min, max, uom, depth_datum="")` makes for measured depths.
+- `get_parts_by_range` returns `(parts, ended_by)`. A store that answers more than its
+  `MaxResponseCount` stops with an error after the parts it sent: the parts are real and the
+  range is **not whole**, so the error is returned, not dropped. `overlapping=True` also brings
+  a part that only overlaps the interval.
+- `put_growing_headers([{"uri": ..., "data": xml, "name": ..., "format": "xml"}])` creates
+  the object (without parts) or replaces its header; a store that holds it already refuses a
+  header that carries parts (`EUPDATEGROWINGOBJECT_DENIED`, code 23).
+- `put_parts` is an upsert, one message. `replace_parts_by_range` deletes the range and puts
+  the parts in its place, all or nothing: a refusal raises `ServerError`, and nothing changed.
+- A part's data is `bytes` or `str` (UTF-8) in a format the session agreed (`format="xml"`);
+  the same uid twice, or a format not agreed, is refused before anything leaves.
+
+### Writing continuously
+
+```python
+def stations():
+    for md in range(1000, 1100, 10):
+        yield {"uid": f"md-{md}", "data": station_xml(md), "index": float(md)}
+
+report = session.write_parts(growing_uri, stations(), batch_size=10, period=0.5,
+                             journal="sent.jsonl")
+if not report["complete"]:
+    print(report["stopped"], report["detail"], report["refusal"])
+```
+
+`write_parts` is the library's `GrowingWriter`: it takes the parts an iterable gives (`{"uid",
+"data", "index"?}` or `(uid, data)`; `None` means nothing yet, and the writer listens and asks
+again), sends them in batches (`batch_size` parts at most, `batch_wait` seconds for a batch
+that is not full, `period` seconds between two messages) and stops when the iterable ends
+or a bound is reached (`idle_timeout`, `max_parts`, `max_duration`, in seconds). The header
+must exist first (`put_growing_headers`). It returns `{"sent", "acknowledged", "refused",
+"skipped", "batches", "stopped", "detail", "refusal", "complete"}`; `stopped` is one of
+`source_ended`, `idle_timeout`, `max_parts`, `max_duration`, `refused`, `failed`. **Check
+`complete`**: it is true only when the write stopped cleanly and no part was refused (with
+`keep_going=True` a run can end cleanly after refusals). By default the writer stops at the
+first refused part, and `refusal` names it with the store's answer. A write that stops is a
+report, never an exception, so that the count of parts sent is not lost; an iterable that
+raises ends the write as `failed` with its words in `detail`.
+
+`journal` records each part sent and its answer (JSON Lines); with `resume=True` the parts
+it records as acknowledged are left out and the journal is added to. The session is held for
+the whole run: another thread gets `SessionBusy`.
+
+`write_rows(uri, lines, rows="jsonl" | "csv", parts="xml" | "trajectory-station", ...)` is the
+same over rows of text (the lines an iterable gives), parsed as `retp etp put-parts` parses
+them: rows that carry the part's XML, or the numbers of a WITSML 2.1 trajectory station
+(`md`, `incl`, `azi`) from which the library builds it, with `md_uom`, `angle_uom`,
+`station_type`. A row that is not a part ends the write as `failed`, naming its line.
+
 ## Failures
 
 All exceptions derive from `retp.RetpError`, apart from `ValueError` for a wrong

@@ -19,7 +19,7 @@ Conventions that no annotation can say:
 """
 
 import os
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, TypedDict, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypedDict, Union
 
 import numpy as np
 
@@ -291,6 +291,27 @@ class Subscription:
     def __enter__(self) -> "Subscription": ...
     def __exit__(self, *args: Any) -> bool: ...
 
+class GrowingHeader(TypedDict):
+    uri: str
+    format: str
+    data: bytes
+    resource: Dict[str, Any]
+
+class GrowingWriteReport(TypedDict):
+    """What `Session.write_parts` and `write_rows` did. `stopped` is one of `source_ended`,
+    `idle_timeout`, `max_parts`, `max_duration`, `refused`, `failed`, `unknown`. `complete` is
+    true only when the write stopped cleanly and no part was refused."""
+
+    sent: int
+    acknowledged: int
+    refused: int
+    skipped: int
+    batches: int
+    stopped: str
+    detail: Optional[str]
+    refusal: Optional[Dict[str, Any]]
+    complete: bool
+
 class Session:
     """An open session with an ETP server. Use it as a context manager."""
 
@@ -506,6 +527,85 @@ class Session:
         overwrite: bool = False,
         retries: int = 3,
     ) -> DownloadReport: ...
+    def parts_metadata(
+        self, uris: List[str]
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Failure]]: ...
+    def growing_headers(
+        self, uris: List[str], *, format: str = "xml"
+    ) -> Tuple[Dict[str, GrowingHeader], Dict[str, Failure]]: ...
+    def put_growing_headers(
+        self, headers: List[Dict[str, Any]]
+    ) -> Tuple[List[str], Dict[str, Failure]]: ...
+    def get_parts(
+        self, uri: str, uids: List[str], *, format: str = "xml"
+    ) -> Tuple[Dict[str, bytes], Dict[str, Failure]]: ...
+    def get_parts_by_range(
+        self,
+        uri: str,
+        interval: Union[Dict[str, Any], str],
+        *,
+        overlapping: bool = False,
+        format: str = "xml",
+    ) -> Tuple[Dict[str, bytes], Optional[Failure]]:
+        """The parts, and the failure that cut the answer short (then the range is not whole)."""
+    def put_parts(
+        self, uri: str, parts: Dict[str, Union[bytes, str]], *, format: str = "xml"
+    ) -> Tuple[List[str], Dict[str, Failure]]: ...
+    def delete_parts(self, uri: str, uids: List[str]) -> Tuple[List[str], Dict[str, Failure]]: ...
+    def replace_parts_by_range(
+        self,
+        uri: str,
+        interval: Union[Dict[str, Any], str],
+        parts: Optional[Dict[str, Union[bytes, str]]] = None,
+        *,
+        overlapping: bool = False,
+        format: str = "xml",
+    ) -> None: ...
+    def parts_changes(
+        self, uris: List[str], since: int, *, latest_only: bool = False
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Failure]]:
+        """`since` is UTC microseconds."""
+    def write_parts(
+        self,
+        uri: str,
+        parts: Iterable[Union[None, Tuple[str, Union[bytes, str]], Dict[str, Any]]],
+        *,
+        format: str = "xml",
+        batch_size: int = 1,
+        batch_wait: float = 0.0,
+        period: float = 0.0,
+        idle_timeout: Optional[float] = None,
+        max_parts: Optional[int] = None,
+        max_duration: Optional[float] = None,
+        poll: float = 0.2,
+        keep_going: bool = False,
+        journal: Union[None, str, "os.PathLike[str]"] = None,
+        resume: bool = False,
+    ) -> GrowingWriteReport: ...
+    def write_rows(
+        self,
+        uri: str,
+        lines: Iterable[Optional[str]],
+        *,
+        rows: str = "jsonl",
+        parts: str = "xml",
+        md_uom: str = "m",
+        angle_uom: str = "dega",
+        station_type: str = "MD INCL and AZI",
+        end_line: Optional[str] = None,
+        created_at: Optional[int] = None,
+        format: str = "xml",
+        batch_size: int = 1,
+        batch_wait: float = 0.0,
+        period: float = 0.0,
+        idle_timeout: Optional[float] = None,
+        max_parts: Optional[int] = None,
+        max_duration: Optional[float] = None,
+        poll: float = 0.2,
+        keep_going: bool = False,
+        journal: Union[None, str, "os.PathLike[str]"] = None,
+        resume: bool = False,
+    ) -> GrowingWriteReport: ...
 
 def connect(
     url: Optional[str] = None,
@@ -560,3 +660,4 @@ def plan_push(
     skip_present: bool = False,
     journal: Union[None, str, "os.PathLike[str]"] = None,
 ) -> PushPlan: ...
+def md_interval(min: float, max: float, uom: str, depth_datum: str = "") -> Dict[str, Any]: ...

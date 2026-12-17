@@ -88,7 +88,10 @@ fn keyed_into_py<'py, T>(
 }
 
 /// `([key, ...], errors)`: what the store took, in the order asked.
-fn taken_into_py<'py>(py: Python<'py>, outcomes: &Outcomes<()>) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
+fn taken_into_py<'py>(
+    py: Python<'py>,
+    outcomes: &Outcomes<()>,
+) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
     let done = outcomes.done.iter().map(|(key, _)| key.clone()).collect();
     Ok((done, errors_into_py(py, &outcomes.failed)?))
 }
@@ -163,10 +166,7 @@ pub fn put_growing_headers<'py>(
     py: Python<'py>,
     headers: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
-    let headers = headers
-        .iter()
-        .map(header_from_py)
-        .collect::<PyResult<Vec<_>>>()?;
+    let headers = headers.iter().map(header_from_py).collect::<PyResult<Vec<_>>>()?;
     let outcomes = py
         .detach(|| this.with_session(|session| session.put_growing_headers(&headers)))
         .map_err(failed)?;
@@ -348,7 +348,9 @@ fn polled_part(item: &Bound<'_, PyAny>) -> Result<Polled<NewPart>, String> {
     } else {
         return Err("a part is {\"uid\", \"data\", \"index\"?} or (uid, data)".to_string());
     };
-    let uid = uid.extract::<String>().map_err(|_| "a part's uid is a str".to_string())?;
+    let uid = uid
+        .extract::<String>()
+        .map_err(|_| "a part's uid is a str".to_string())?;
     let data = data_from_py(&data).map_err(|e| e.to_string())?;
     new_part(uid, data, index)
         .map(Polled::Item)

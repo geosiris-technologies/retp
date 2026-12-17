@@ -367,9 +367,15 @@ impl WriteChoices {
         options.batch_size = self.batch_size;
         options.batch_wait = seconds("batch_wait", self.batch_wait)?;
         options.period = seconds("period", self.period)?;
-        options.idle_timeout = self.idle_timeout.map(|v| seconds("idle_timeout", v)).transpose()?;
+        options.idle_timeout = self
+            .idle_timeout
+            .map(|v| seconds("idle_timeout", v))
+            .transpose()?;
         options.max_parts = self.max_parts;
-        options.max_duration = self.max_duration.map(|v| seconds("max_duration", v)).transpose()?;
+        options.max_duration = self
+            .max_duration
+            .map(|v| seconds("max_duration", v))
+            .transpose()?;
         options.poll = seconds("poll", self.poll)?;
         options.keep_going = self.keep_going;
         Ok(options)
@@ -602,7 +608,13 @@ impl Session {
         include_overlapping_intervals: bool,
         format: &str,
     ) -> Result<PartsRange, Failure> {
-        get_parts_by_range(self.remote()?, uri, interval, include_overlapping_intervals, format)
+        get_parts_by_range(
+            self.remote()?,
+            uri,
+            interval,
+            include_overlapping_intervals,
+            format,
+        )
     }
 
     /// [`put_parts`] on this session; it writes, so needs `writing`.

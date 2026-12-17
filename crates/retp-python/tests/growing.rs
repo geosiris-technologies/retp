@@ -232,7 +232,9 @@ impl Handler for Store {
                     .get(&request.uri)
                     .map(|g| {
                         g.iter()
-                            .filter(|(_, h)| inside(h, &request.index_interval, request.include_overlapping_intervals))
+                            .filter(|(_, h)| {
+                                inside(h, &request.index_interval, request.include_overlapping_intervals)
+                            })
                             .map(|(uid, h)| {
                                 (
                                     h.min,
@@ -262,7 +264,8 @@ impl Handler for Store {
                         responder.send(out);
                         let out = responder.wire().refuse(
                             delivery,
-                            &EtpError::ERESPONSECOUNT_EXCEEDED.with_detail(format!("MaxResponseCount {most}")),
+                            &EtpError::ERESPONSECOUNT_EXCEEDED
+                                .with_detail(format!("MaxResponseCount {most}")),
                         );
                         responder.send(out);
                     }
@@ -299,9 +302,10 @@ impl Handler for Store {
                 responder.send_all(out);
             }
             Message::ReplacePartsByRange(request) => {
-                let covered = request.parts.iter().all(|p| {
-                    held(p).is_some_and(|h| inside(&h, &request.delete_interval, false))
-                });
+                let covered = request
+                    .parts
+                    .iter()
+                    .all(|p| held(p).is_some_and(|h| inside(&h, &request.delete_interval, false)));
                 if !covered {
                     let out = responder.wire().refuse(
                         delivery,
@@ -311,7 +315,9 @@ impl Handler for Store {
                     return Ok(Handled::Answered);
                 }
                 let grown = st.objects.entry(request.uri.clone()).or_default();
-                grown.retain(|_, h| !inside(h, &request.delete_interval, request.include_overlapping_intervals));
+                grown.retain(|_, h| {
+                    !inside(h, &request.delete_interval, request.include_overlapping_intervals)
+                });
                 for part in &request.parts {
                     grown.insert(part.uid.clone(), held(part).expect("covered"));
                 }
@@ -408,10 +414,21 @@ fn session(max_response: Option<usize>) -> (Client<MemoryTransport, ManualClock>
         qualified_type: "witsml21.*".into(),
         data_object_capabilities: BTreeMap::new(),
     }];
-    let server = Connection::server(offer, vec![Box::new(Store(shared.clone()))], None, Uuid([0xAB; 16]), T0)
-        .unwrap();
+    let server = Connection::server(
+        offer,
+        vec![Box::new(Store(shared.clone()))],
+        None,
+        Uuid([0xAB; 16]),
+        T0,
+    )
+    .unwrap();
     let clock = ManualClock::new(T0);
-    let (offer, handlers) = writing_client("the bridge's tests", "0.1", Uuid([1; 16]), &["witsml21.*".to_string()]);
+    let (offer, handlers) = writing_client(
+        "the bridge's tests",
+        "0.1",
+        Uuid([1; 16]),
+        &["witsml21.*".to_string()],
+    );
     let client = Client::open(
         MemoryTransport::new(server, clock.clone()),
         clock,
@@ -449,7 +466,11 @@ fn three_sections(max_response: Option<usize>) -> (Client<MemoryTransport, Manua
     let (mut client, shared) = session(max_response);
     let put = put_growing_headers(&mut client, &[header()]).unwrap();
     assert_eq!(put.done.len(), 1, "{put:?}");
-    let parts = [section("a", 1000.0, 2000.0), section("b", 2000.0, 3000.0), section("c", 3000.0, 4000.0)];
+    let parts = [
+        section("a", 1000.0, 2000.0),
+        section("b", 2000.0, 3000.0),
+        section("c", 3000.0, 4000.0),
+    ];
     let put = put_parts(&mut client, GROWN, &parts, "xml").unwrap();
     assert_eq!(put.done.len(), 3, "{put:?}");
     (client, shared)
@@ -575,15 +596,29 @@ fn a_refused_replacement_is_raised_and_changes_nothing() {
     let (mut client, _) = three_sections(None);
     let interval = md_interval_json(1000.0, 3000.0, "ft", "").unwrap();
     // 3500-3600 is outside the interval: §11.2.1.8 point 2.b.
-    let refused =
-        replace_parts_by_range(&mut client, GROWN, &interval, false, &[section("x", 3500.0, 3600.0)], "xml")
-            .unwrap_err();
+    let refused = replace_parts_by_range(
+        &mut client,
+        GROWN,
+        &interval,
+        false,
+        &[section("x", 3500.0, 3600.0)],
+        "xml",
+    )
+    .unwrap_err();
     assert_eq!(refused.kind, Kind::Server);
     assert_eq!(refused.code, Some(EtpError::EINVALID_OPERATION.code()));
     let all = md_interval_json(0.0, 9000.0, "ft", "").unwrap();
     let held = get_parts_by_range(&mut client, GROWN, &all, false, "xml").unwrap();
     assert_eq!(held.parts.len(), 3, "nothing was replaced");
-    replace_parts_by_range(&mut client, GROWN, &interval, false, &[section("x", 1500.0, 1600.0)], "xml").unwrap();
+    replace_parts_by_range(
+        &mut client,
+        GROWN,
+        &interval,
+        false,
+        &[section("x", 1500.0, 1600.0)],
+        "xml",
+    )
+    .unwrap();
     let held = get_parts_by_range(&mut client, GROWN, &all, false, "xml").unwrap();
     let uids: Vec<&str> = held.parts.iter().map(|(uid, _)| uid.as_str()).collect();
     assert_eq!(uids, vec!["x", "c"], "a and b were deleted, x put, c stayed");
@@ -645,10 +680,16 @@ fn the_change_time_reaches_the_store_and_the_annotations_come_back() {
 #[test]
 fn an_interval_is_the_librarys_and_garbage_is_refused() {
     let text = md_interval_json(10.5, 20.0, "m", "kb").unwrap();
-    assert_eq!(interval_from_json(&text).unwrap(), md_interval(10.5, 20.0, "m", "kb"));
+    assert_eq!(
+        interval_from_json(&text).unwrap(),
+        md_interval(10.5, 20.0, "m", "kb")
+    );
     let refused = interval_from_json("{\"startIndex\": 1}").unwrap_err();
     assert_eq!(refused.kind, Kind::BadArgument);
-    assert_eq!(md_interval_json(f64::NAN, 1.0, "m", "").unwrap_err().kind, Kind::BadArgument);
+    assert_eq!(
+        md_interval_json(f64::NAN, 1.0, "m", "").unwrap_err().kind,
+        Kind::BadArgument
+    );
 }
 
 // ---- the writer ----------------------------------------------------------------
@@ -661,14 +702,20 @@ fn an_interval_is_the_librarys_and_garbage_is_refused() {
 fn a_write_sends_the_parts_in_batches_and_says_it_is_complete() {
     let (mut client, shared) = session(None);
     put_growing_headers(&mut client, &[header()]).unwrap();
-    let parts: Vec<NewPart> = (0..5).map(|i| new_part(&format!("s{i}"), 100.0 * i as f64, 100.0 * i as f64 + 50.0)).collect();
+    let parts: Vec<NewPart> = (0..5)
+        .map(|i| new_part(&format!("s{i}"), 100.0 * i as f64, 100.0 * i as f64 + 50.0))
+        .collect();
     let mut source = Feed(parts_source(parts));
     let choices = WriteChoices {
         batch_size: 2,
         ..fast()
     };
     let report = write_parts(&mut client, GROWN, &mut source, &choices).unwrap();
-    assert_eq!((report.sent, report.acknowledged, report.refused), (5, 5, 0), "{report:?}");
+    assert_eq!(
+        (report.sent, report.acknowledged, report.refused),
+        (5, 5, 0),
+        "{report:?}"
+    );
     assert_eq!(report.batches, 3);
     assert_eq!(report.stopped, "source_ended");
     assert!(report.complete);
@@ -725,8 +772,14 @@ fn a_failing_source_is_a_failed_stop_that_keeps_the_count() {
     });
     let report = write_parts(&mut client, GROWN, &mut source, &fast()).unwrap();
     assert_eq!(report.stopped, "failed");
-    assert!(report.detail.as_deref().unwrap().contains("the feed fell"), "{report:?}");
-    assert_eq!(report.acknowledged, 1, "the part taken before the failure was sent");
+    assert!(
+        report.detail.as_deref().unwrap().contains("the feed fell"),
+        "{report:?}"
+    );
+    assert_eq!(
+        report.acknowledged, 1,
+        "the part taken before the failure was sent"
+    );
     assert!(!report.complete);
 }
 
@@ -737,16 +790,50 @@ fn a_failing_source_is_a_failed_stop_that_keeps_the_count() {
 #[test]
 fn what_a_write_is_asked_for_is_checked_before_anything_is_sent() {
     let bad = |choices: WriteChoices| choices.options().unwrap_err();
-    assert_eq!(bad(WriteChoices { batch_size: 0, ..WriteChoices::default() }).kind, Kind::BadArgument);
-    assert_eq!(bad(WriteChoices { period: -1.0, ..WriteChoices::default() }).kind, Kind::BadArgument);
-    assert_eq!(bad(WriteChoices { poll: f64::NAN, ..WriteChoices::default() }).kind, Kind::BadArgument);
     assert_eq!(
-        bad(WriteChoices { idle_timeout: Some(f64::INFINITY), ..WriteChoices::default() }).kind,
+        bad(WriteChoices {
+            batch_size: 0,
+            ..WriteChoices::default()
+        })
+        .kind,
         Kind::BadArgument
     );
-    let refused = bad(WriteChoices { resume: true, ..WriteChoices::default() });
+    assert_eq!(
+        bad(WriteChoices {
+            period: -1.0,
+            ..WriteChoices::default()
+        })
+        .kind,
+        Kind::BadArgument
+    );
+    assert_eq!(
+        bad(WriteChoices {
+            poll: f64::NAN,
+            ..WriteChoices::default()
+        })
+        .kind,
+        Kind::BadArgument
+    );
+    assert_eq!(
+        bad(WriteChoices {
+            idle_timeout: Some(f64::INFINITY),
+            ..WriteChoices::default()
+        })
+        .kind,
+        Kind::BadArgument
+    );
+    let refused = bad(WriteChoices {
+        resume: true,
+        ..WriteChoices::default()
+    });
     assert!(refused.message.contains("journal"), "{refused}");
-    let options = WriteChoices { batch_size: 7, period: 1.5, ..WriteChoices::default() }.options().unwrap();
+    let options = WriteChoices {
+        batch_size: 7,
+        period: 1.5,
+        ..WriteChoices::default()
+    }
+    .options()
+    .unwrap();
     assert_eq!((options.batch_size, options.period.as_millis()), (7, 1500));
 }
 
@@ -768,13 +855,26 @@ fn rows_are_parsed_by_the_library_and_a_bad_row_names_its_line() {
         end_line: Some("END".into()),
         ..RowChoices::default()
     };
-    let report = write_rows(&mut client, GROWN, rows(vec![good, "END", "never read"]), &with_end, &choices).unwrap();
+    let report = write_rows(
+        &mut client,
+        GROWN,
+        rows(vec![good, "END", "never read"]),
+        &with_end,
+        &choices,
+    )
+    .unwrap();
     assert_eq!(report.stopped, "source_ended", "{report:?}");
     assert_eq!(report.acknowledged, 1);
     assert!(state(&shared).objects[GROWN].contains_key("r1"));
 
-    let report = write_rows(&mut client, GROWN, rows(vec![good, "not json at all"]), &RowChoices::default(), &choices)
-        .unwrap();
+    let report = write_rows(
+        &mut client,
+        GROWN,
+        rows(vec![good, "not json at all"]),
+        &RowChoices::default(),
+        &choices,
+    )
+    .unwrap();
     assert_eq!(report.stopped, "failed", "{report:?}");
     assert!(report.detail.as_deref().unwrap().contains("line 2"), "{report:?}");
 }

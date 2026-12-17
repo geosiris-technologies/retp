@@ -473,7 +473,10 @@ fn download_into_py<'py>(py: Python<'py>, report: &DownloadSummary) -> PyResult<
 }
 
 /// `{uri: failure}` for the URIs of a plural call that did not go through.
-pub(crate) fn errors_into_py<'py>(py: Python<'py>, failed: &[(String, Failure)]) -> PyResult<Bound<'py, PyDict>> {
+pub(crate) fn errors_into_py<'py>(
+    py: Python<'py>,
+    failed: &[(String, Failure)],
+) -> PyResult<Bound<'py, PyDict>> {
     let errors = PyDict::new(py);
     for (uri, failure) in failed {
         errors.set_item(uri, failure_into_py(py, failure)?)?;
@@ -631,7 +634,10 @@ impl PySession {
 
     /// Run `f` on the session, taken as `session()` takes it (GrowingObject's bodies are in
     /// `growing_py.rs`).
-    pub(crate) fn with_session<R>(&self, f: impl FnOnce(&mut Session) -> Result<R, Failure>) -> Result<R, Failure> {
+    pub(crate) fn with_session<R>(
+        &self,
+        f: impl FnOnce(&mut Session) -> Result<R, Failure>,
+    ) -> Result<R, Failure> {
         let mut guard = self.session()?;
         f(&mut guard)
     }
@@ -1621,7 +1627,15 @@ impl PySession {
             journal_text(journal)?,
             resume,
         );
-        let rows = crate::growing_py::row_choices(parts, rows, md_uom, angle_uom, station_type, end_line, created_at);
+        let rows = crate::growing_py::row_choices(
+            parts,
+            rows,
+            md_uom,
+            angle_uom,
+            station_type,
+            end_line,
+            created_at,
+        );
         crate::growing_py::write_rows(self, py, uri, lines, rows, choices)
     }
 

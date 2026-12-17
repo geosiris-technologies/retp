@@ -1545,7 +1545,10 @@ fn refuse_repeats(uris: &[String]) -> Result<(), Failure> {
 
 /// A keyed answer, back in the order asked. A label the answer does not
 /// carry is said, not skipped.
-pub(crate) fn in_order<T>(asked: &[String], mut answers: BTreeMap<String, Result<T, ErrorInfo>>) -> Outcomes<T> {
+pub(crate) fn in_order<T>(
+    asked: &[String],
+    mut answers: BTreeMap<String, Result<T, ErrorInfo>>,
+) -> Outcomes<T> {
     let mut out = Outcomes {
         done: Vec::new(),
         failed: Vec::new(),

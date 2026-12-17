@@ -41,9 +41,17 @@ use retp_types::protocol::transaction::{
     CommitTransactionResponse, RollbackTransactionResponse, StartTransactionResponse,
 };
 
+/// The reads of `certification_reads`: their store double, in
+/// `tests/certification_reads/mod.rs`.
+mod certification_reads;
+
 /// ChannelSubscribe (21) and GrowingObject (6): their store doubles, in
 /// `tests/growing_store/mod.rs`.
 mod growing_store;
+
+/// The buttons of the writes of Store (4), of the failed authentication and of the
+/// OpenSession's MUSTs: `tests/certification_writes/mod.rs`.
+mod certification_writes;
 
 const S: i64 = 1_000_000;
 const T0: i64 = 1_760_000_000 * S;
@@ -174,6 +182,15 @@ fn space_of(uri: &str) -> String {
 /// The default dataspace, which every store has (§21.2.2 row 1).
 const DEFAULT: &str = "eml:///";
 
+/// certification_reads: a type the session did not negotiate (it negotiates
+/// `resqml20.*` and `eml20.*`) that the suite asks for - `resqml22` is the one
+/// `certification_reads` takes first. `eml23.PropertyKind`, which
+/// `store.get.not-found` asks for, keeps ENOT_FOUND: that probe is another
+/// check's.
+fn unsupported_type(qualified: &str) -> bool {
+    qualified.starts_with("resqml22.")
+}
+
 /// What a transaction holds until it ends.
 #[derive(Default)]
 struct Open {
@@ -249,6 +266,11 @@ impl Handler for Store {
         let Body::Message(message) = &delivery.body else {
             return Err(Declined("no private protocol".into()));
         };
+        // The buttons of `certification_writes`: it answers what it was told to break,
+        // and notes what the store holds, before the arms below take the lock.
+        if certification_writes::serve(self, delivery, message, responder) {
+            return Ok(Handled::Answered);
+        }
         let (created, written) = self.stamps();
         let mut made = self.made.lock().unwrap();
         match message {
@@ -324,11 +346,36 @@ impl Handler for Store {
                     responder.send(out);
                     return Ok(Handled::Answered);
                 }
+                // certification_reads: a filter on a type the session did not negotiate.
+                if let Some(bad) = request
+                    .context
+                    .data_object_types
+                    .iter()
+                    .find(|t| unsupported_type(t))
+                {
+                    let out = responder.wire().refuse(
+                        delivery,
+                        &EtpError::EDATAOBJECTTYPE_NOTSUPPORTED.with_detail(bad.clone()),
+                    );
+                    responder.send(out);
+                    return Ok(Handled::Answered);
+                }
                 // An object's URI: the store knows it, and its graph is empty.
                 let object = uri
                     .rsplit('/')
                     .next()
                     .is_some_and(|last| last.contains('(') && !last.starts_with("dataspace("));
+                // certification_reads: an object that is neither served nor made is absent.
+                let held = [FEATURE, POINTS_URI, PROXY_URI].contains(&uri.as_str())
+                    || [POINTS_URI, PROXY_URI].iter().any(|u| *uri == in_other(u))
+                    || made.values().any(|held| held.contains_key(uri));
+                if object && !held {
+                    let out = responder
+                        .wire()
+                        .refuse(delivery, &EtpError::ENOT_FOUND.with_detail(uri.clone()));
+                    responder.send(out);
+                    return Ok(Handled::Answered);
+                }
                 if object {
                     let out = if self.knobs.refuses_object_graph {
                         responder
@@ -385,7 +432,15 @@ impl Handler for Store {
                 } else {
                     demo
                 };
+                let asked = &request.context.data_object_types;
                 for (object, name) in objects {
+                    // certification_reads: traverse, then filter on the types asked for.
+                    if !asked.is_empty()
+                        && !energyml_core::identifiers::EtpUri::qualified_type_of(&object)
+                            .is_some_and(|qualified| asked.contains(&qualified))
+                    {
+                        continue;
+                    }
                     let spelt = if self.knobs.misspelt_uris {
                         object.replace("eml:///", "etp://")
                     } else {
@@ -438,6 +493,20 @@ impl Handler for Store {
                         Some(object) => {
                             reply.answered(key.clone()).unwrap();
                             found.insert(key.clone(), object);
+                        }
+                        // certification_reads: a malformed URI, a type that was not negotiated.
+                        None if !uri.starts_with("eml:///") => reply
+                            .failed(key.clone(), &EtpError::EINVALID_URI.with_detail(uri.clone()))
+                            .unwrap(),
+                        None if energyml_core::identifiers::EtpUri::qualified_type_of(uri)
+                            .is_some_and(|qualified| unsupported_type(&qualified)) =>
+                        {
+                            reply
+                                .failed(
+                                    key.clone(),
+                                    &EtpError::EDATAOBJECTTYPE_NOTSUPPORTED.with_detail(uri.clone()),
+                                )
+                                .unwrap()
                         }
                         None if self.knobs.forgets_absent => {
                             reply.answered(key.clone()).unwrap();
@@ -865,6 +934,23 @@ impl Handler for Store {
                     )
                     .unwrap();
                 responder.send_all(out);
+            }
+            // certification_reads: a window older than the retention (86 400 s, the
+            // default, none announced) is ERETENTION_PERIOD_EXCEEDED.
+            Message::GetDeletedResources(request)
+                if request.delete_time_filter.is_some_and(|filter| {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_micros() as i64;
+                    filter < now - 86_400 * S
+                }) =>
+            {
+                let out = responder.wire().refuse(
+                    delivery,
+                    &EtpError::ERETENTION_PERIOD_EXCEEDED.with_detail("older than the retention"),
+                );
+                responder.send(out);
             }
             Message::GetDeletedResources(_) => {
                 let out = if self.knobs.refuses_deleted {

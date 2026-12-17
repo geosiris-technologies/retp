@@ -41,10 +41,23 @@ const POLL: Duration = Duration::from_millis(100);
 /// Open a session over `transport` with Core and Discovery alone, then send
 /// the three faults and read what came back.
 pub fn checks<T: Transport, C: Clock>(
+    transport: T,
+    clock: C,
+    offer: Offer,
+    credentials: Option<Credentials>,
+) -> Vec<Finding> {
+    checks_noting_session(transport, clock, offer, credentials, &mut None)
+}
+
+/// [`checks`], saying in `session_id` the id the server gave the raw session
+/// - for `certification_reads::session_ids_distinct`, which sets it beside
+/// the id of the session the other checks ran on.
+pub fn checks_noting_session<T: Transport, C: Clock>(
     mut transport: T,
     clock: C,
     offer: Offer,
     credentials: Option<Credentials>,
+    session_id: &mut Option<retp_types::datatypes::Uuid>,
 ) -> Vec<Finding> {
     let mut out = Vec::new();
     // Discovery only: 24 is then a protocol the session did **not** agree,
@@ -69,7 +82,7 @@ pub fn checks<T: Transport, C: Clock>(
     match pump(&mut transport, &mut connection, &clock, step, |event| {
         matches!(event, Event::Opened)
     }) {
-        Some(_) => {}
+        Some(_) => *session_id = connection.negotiated().map(|opened| opened.session_id),
         None => {
             out.push(Finding::new(
                 "raw.session",

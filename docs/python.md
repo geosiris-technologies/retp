@@ -50,7 +50,15 @@ The calls are blocking and release the Python GIL while they wait. From
 request at a time: a second thread that calls it while a request is out gets
 `retp.SessionBusy` at once, and nothing is sent. Open one session per thread.
 (Inside one call the library already keeps several requests in flight: see
-`at_once`.)
+`at_once`.) Concurrent requests on one session are a design of their own and are
+not offered yet.
+
+Leaving a `with` block closes the session. If the block is leaving on an exception,
+a close that fails (a session another thread is using) does not replace that
+exception: yours is the one raised, and the session stays as it is. A session whose
+call panicked half way is refused by name (`ConnectionLost`): close it and open a
+new one. A session that is dropped without `close()` is closed for you, but close
+it: a `with` is what says when.
 
 ### Renewing the token
 
@@ -587,6 +595,13 @@ with retp.connect(url, token=token) as session:
     session.subscribe("eml:///dataspace('demo')", to="changes.jsonl")
     session.subscribe("eml:///dataspace('demo')", to=lambda change: print(change["message"]))
 ```
+
+A subscription that is not closed (no `close()`, no `with`) keeps its route and
+its subscription on the server until the session ends. `close()` that could not be
+made (`SessionBusy`) leaves the subscription open: `closed` stays `False`, call it
+again. A callback runs on the session's dispatcher thread, with the GIL: a slow one
+delays every destination, and it should not call the session it is attached to
+(TODO(verify): whether that deadlocks or only waits).
 
 A server that offers no StoreNotification refuses by name (`NotSent`). Each
 change is the JSON object the Rust library writes (`retp_client::live::as_json`):

@@ -1,6 +1,7 @@
 # Design note: the Python bridge of retp
 
-Status: built and published (`retp` 0.2.0 on PyPI since 2026-10-15). A statement
+Status: built and published (`retp` 0.2.0 on PyPI since 2026-10-15; the
+workspace is at 0.5.0). TODO(verify): the latest version on PyPI. A statement
 about an API that no test or build exercised still carries a `TODO(verify)`.
 Decisions that belong to the maintainers are marked **Decision**.
 
@@ -105,7 +106,18 @@ The bridge binds the blocking form:
   a time; a second thread calling the same session while a request is out gets
   `SessionBusy` (a `NotSent`) from the session's `try_lock`, at once and by
   name, not corrupted state and not a wait holding the GIL. The getters (`url`,
-  `writing`, `warnings`) read copies kept outside the lock.
+  `writing`, `warnings`) read copies kept outside the lock. The lock is taken in one
+  place (`lifecycle::lock_session`): a call that panicked while holding it leaves the
+  session **refused by name** (`ConnectionLost`: open a new one), not used as if its state
+  could be trusted; `close()` and `with` still end it.
+- A session dropped without `close()` is closed with the GIL released
+  (`Drop for PySession`): the live session joins its threads when it goes, and the
+  thread that delivers a subscription callback may be waiting for the GIL. TODO(verify):
+  reproduced under an interpreter, and the case of interpreter shutdown.
+- Leaving a `with` block on an exception never replaces that exception by a failed close
+  (a busy session, say): the original wins and the session stays as it is.
+- Concurrency (issue #33: `Remote` takes `&mut self`, so one request at a time per
+  session) is a design of its own, not settled here.
 - For `asyncio` programs: `await asyncio.to_thread(session.dataspaces)`.
 
 What it costs: no concurrent requests on one session from the caller's side
@@ -161,8 +173,13 @@ Rules kept:
   returned as a complete list. The partial list is lost by this (gap G5).
 - `OutcomeUnknown` keeps the library's statement that the outcome is unknown:
   neither a success (data may be lost) nor a failure (a retry may write twice).
-- A server error code is `.code` on the exception; mapping codes to ETP names is
-  a Rust-side matter (gap G8).
+- A server error code is `.code` on the exception. The name and description of a code
+  exist in Rust now (`EtpError::from_code`, `retp-proto`, so gap G8 is lifted there);
+  binding them (`.name`, `.description`) is still to do.
+- `errors[uri]["kind"]` is the name of the exception class the same failure raises
+  (`"ServerError"`, `"SessionBusy"`, `"Unsupported"`, `"ValueError"`...), written by a
+  table (`Kind::exception_name`), never by `Debug`: renaming a Rust variant must not
+  rename what Python sees.
 
 ## 5. Naming (Decision)
 
@@ -302,6 +319,9 @@ TODO(verify): that this works on Linux, macOS and Windows.
   (destinations, units, cycles) and `plan_push`'s refusals (`skip_present`,
   a package that is not there). What a push and a plan do is tested in
   `energyml-etp-store`.
+- `tests/lifecycle.rs`: the lock of a session (busy, poisoned), ending a
+  subscription once and only when the ending was attempted, what `__exit__` raises,
+  the refusal on a session that is not live.
 - `tests/scope.rs`: the dependency allow-list.
 - `tests/live.rs`: three read-only checks against a real server, behind the
   `live-server` feature and `#[ignore]`.
@@ -318,23 +338,21 @@ existing Rust and flagged where it is.
   dataspace, objects, options)` would remove the staging, give the CLI and the
   front end the same entry, and say what an object put alone should do with its
   dangling references.
-- **G2. Writing an array from numbers.** `retp_client::arrays::write_arrays`
+- **G2. Writing an array from numbers, from a session.** `retp_client::arrays::write_arrays`
   takes an `Array` (dimensions, logical type, transport type, `ArrayValues`).
-  The one conversion from stored numbers to that `Array` exists, as
+  The one conversion from stored numbers to that `Array` is
   `energyml_etp_store::push::to_wire` (`push` and the writer call it), but it is
-  `pub(crate)`; the public `convert::arrays::array_data_to_etp` gives a
-  `DataArray` without the logical type, and turning its union back into
-  `ArrayValues` is private too. Rebuilding either in the bridge would be a second
-  spelling of how a number is widened. Making `to_wire` public (or an
-  `Array::from_stored(&ArrayData)`) lifts this; until then `write_array` is not
-  bound.
+  `pub(crate)`. `EtpStore::put_arrays` writes arrays, but it wraps its own
+  `Client`, not the `Remote` this bridge holds, so the bridge cannot call it. The
+  public `convert::arrays::array_data_to_etp` gives a `DataArray` without the
+  logical type. Rebuilding either in the bridge would be a second spelling of how a
+  number is widened. Making a named conversion public in `energyml-etp-store` lifts
+  this; until then `write_array` is not bound.
 - **G3. Bytes of an EPC.** `energyml.rust.Epc` has no save-to-bytes, and
   `push` only reads an `EnergymlStorage` that lives in the same module, so the
   hand-off between the two wheels goes through a file.
-- **G4. Selecting what to push.** `Options::only` takes URIs; matching a uuid
-  or checking that a URI exists in the source is done in the command line
-  (`retp-cli`, `push_epc`). A library function would give `push_epc(only=[...])`
-  without logic in the bridge.
+- **G4. Selecting what to push.** *Lifted:* `energyml_etp_store::push::chosen`
+  matches a uuid or checks that a URI exists in the source, and `only` uses it.
 - **G5. Partial listings.** `Listed` has `ended_by`; the bridge refuses a list
   that was cut short, which loses the partial list. A typed result that carries
   both would let a caller choose.
@@ -349,9 +367,9 @@ existing Rust and flagged where it is.
 - **G7. Objects sent as JSON.** `read_object` reads XML only; a server that
   answers `format = "json"` is refused by name. A JSON reader beside it (the
   EnergyML JSON is `energyml_core::json`) would lift that.
-- **G8. Names for server error codes.** An `ErrorInfo` carries a numeric code;
-  the ETP error table lives in `retp-proto` (`EtpError`). A function from code to
-  name and description would make `.code` readable without a table in Python.
+- **G8. Names for server error codes.** *Lifted in Rust:* `EtpError::from_code` and
+  `name()` (`retp-proto`) give the name and description of a code. What remains is the
+  binding (`.name` on `ServerError` and in the error dictionaries).
 - **G9. Strings and booleans.** `Decoded::Strings` does not become numpy in
   this draft (refused by name). Whether string arrays cross as a list or as a
   numpy `U` array is a convention to fix in `energyml-rust` as well, so both

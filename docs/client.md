@@ -197,6 +197,38 @@ trait to implement. `Filter` routes a protocol, one subscription, or the session
 events (a fault, the authorization running out, the session closed). A full queue drops and
 counts (`LiveSession::dropped`), never blocks the session.
 
+### Channels, live
+
+`channel_events` reads the channel stream on the client it is given, so a program that waits
+with it can do nothing else. On a live session the stream is routed instead, and the session
+stays free:
+
+```rust,no_run
+use std::sync::Arc;
+use retp_client::live::{LiveSession, Queue};
+use retp_types::datatypes::channel_data::ChannelSubscribeInfo;
+
+# fn run(session: &LiveSession) -> Result<(), Box<dyn std::error::Error>> {
+let (queue, arrivals) = Queue::bounded(1024);
+let channel = ChannelSubscribeInfo { channel_id: 7, data_changes: true, ..Default::default() };
+// ChannelSubscribe (21): the route is set before the request leaves, so no value is lost.
+let subscribed = session.subscribe_channels_to(&[channel], Arc::new(queue))?;
+// One outcome per channel; `route` is `None` when the store refused them all.
+assert!(subscribed.outcomes.iter().all(Result::is_ok));
+while let Ok(event) = arrivals.recv() {
+    // Typed: `Data`, `RangeReplaced` (a replacement sent in several messages is one event),
+    // `Truncated`, `Stopped`...
+    println!("{:?}", retp_client::channels::ChannelEvent::of(event));
+}
+# Ok(())
+# }
+```
+
+`subscribe_channels_to` and `unsubscribe_channels_from` are protocol 21; `start_streaming_to`
+and `stop_streaming_from` are protocol 1 (the session is the consumer, `StartStreaming` and
+`StopStreaming` have no answer). A channel has no subscription uuid on the wire, so a route is
+the protocol's: a destination routed for 21 hears every channel event of the session.
+
 ## A token that runs out: renewing an open session
 
 A session lasts longer than a token. ETP 1.2 (section 3.13.5) wants an endpoint to

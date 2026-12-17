@@ -734,6 +734,18 @@ pub fn accept_open_session(
                 ),
             ));
         }
+        // The same protocol twice: the later entry replaces the earlier, as it
+        // always did. It is now said (and only said: under `Strict` the
+        // answer is as it was) so that a conformance report can show it.
+        // TODO(verify): the "only once" rule is written for the RequestSession;
+        // no MUST was found for the OpenSession's list.
+        if protocols.contains_key(&given.protocol) && client.tolerance != Tolerance::Strict {
+            deviations.push(deviation(
+                format!("the OpenSession lists {} more than once", named(given.protocol)),
+                "§5.3.1 requestedProtocols, written for the RequestSession",
+                "the last entry is kept",
+            ));
+        }
         protocols.insert(
             given.protocol,
             NegotiatedProtocol {

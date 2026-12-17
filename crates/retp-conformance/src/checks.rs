@@ -130,16 +130,14 @@ pub fn run_with<K: Session>(
         if has_xml { Verdict::Pass } else { Verdict::Fail },
         format!("formats agreed: {:?}", negotiated.formats),
     ));
-    for deviation in &negotiated.deviations {
-        report.findings.push(Finding::new(
-            "core.open-session.deviation",
-            "§5.3.2",
-            deviation.rule,
-            None,
-            Verdict::Tolerated,
-            format!("{} - taken as: {}", deviation.what, deviation.taken_as),
+    // What the client tolerated: a broken MUST is a Fail here, a tolerance is
+    // not an excuse (`certification_writes`).
+    report
+        .findings
+        .extend(crate::certification_writes::open_session_findings(
+            &negotiated,
+            rest,
         ));
-    }
 
     report.exchanges.extend(client.exchanges());
     progress(&report);
@@ -677,6 +675,15 @@ pub fn run_with<K: Session>(
     progress(&report);
     // --- Every other read an agreed protocol has, on what the store holds -------
     crate::reads::run(client, &mut seen, &mut report, chosen.as_deref(), &resources);
+    crate::certification_writes::deleted_invalid_uri(client, &mut seen, &mut report);
+    crate::certification_reads::run(
+        client,
+        &mut seen,
+        &mut report,
+        chosen.as_deref(),
+        &spaces,
+        &resources,
+    );
 
     report.exchanges.extend(client.exchanges());
     progress(&report);
@@ -774,6 +781,7 @@ pub fn run_with<K: Session>(
         None => Finding::new("wire.response-time", "§3.3.2.3 §1", "A store answers within the customer's ResponseTimeoutPeriod", None, Verdict::NotChecked, "nothing was asked"),
     });
     for event in client.unsolicited() {
+        crate::certification_reads::note_event(&mut seen, &event);
         if let Event::Delivered(delivery) = event
             && matches!(delivery.place, Place::Stray { .. })
         {
@@ -803,6 +811,9 @@ pub fn run_with<K: Session>(
     } else {
         report.findings.extend(wire_findings(&seen));
     }
+    report
+        .findings
+        .push(crate::certification_reads::exception_shape(&seen, rest));
     // Each time the session was opened again after a timeout, said.
     report.notes.extend(client.renewals());
     report.requests = Report::requests_of(&seen.calls);
@@ -1408,6 +1419,8 @@ fn write_into_existing<K: Session>(
         .map(|one| one.qualified_type.clone())
         .collect();
     sample_checks(client, seen, report, &into, &agreed_types, has(3), has(9));
+    // Growing data objects (6), written and deleted like the samples.
+    crate::growing::run(client, seen, report, &into, &agreed_types);
     report.findings.push(Finding::new(
         "write.dataspace.delete",
         "§21.2.2",
@@ -1659,14 +1672,20 @@ xmlns:eml=\"http://www.energistics.org/energyml/data/commonv2\" uuid=\"{object_u
                 }
                 report.findings.push(match found {
                         Some(resource) => {
-                            let fine = resource.store_created > 0 && resource.store_last_write >= resource.store_created;
+                            // §3.12.5.2 §a: the same timestamp at creation, on an object just
+                            // created - not only `>=`, which §f says of every later write.
+                            let fine = resource.store_created > 0 && resource.store_last_write == resource.store_created;
                             Finding::new(
                                 "write.object.timestamps",
                                 "§3.12.5.2 §a, §f",
                                 "When a data object is created, the store MUST set storeCreated and storeLastWrite to the same timestamp; storeLastWrite is never earlier than storeCreated",
                                 Some(3),
                                 if fine { Verdict::Pass } else { Verdict::Fail },
-                                format!("storeCreated {} storeLastWrite {}", resource.store_created, resource.store_last_write),
+                                if fine {
+                                    format!("storeCreated {} storeLastWrite {}: the same", resource.store_created, resource.store_last_write)
+                                } else {
+                                    format!("storeCreated {} storeLastWrite {}: not the same timestamp on an object just created", resource.store_created, resource.store_last_write)
+                                },
                             )
                         }
                         None => Finding::new("write.object.timestamps", "§8.2.1", "A put object is discoverable in its dataspace", Some(3), Verdict::Fail, format!("{object_uri}: put, not listed by Discovery")),
@@ -1768,6 +1787,15 @@ xmlns:eml=\"http://www.energistics.org/energyml/data/commonv2\" uuid=\"{object_u
         sample_checks(client, seen, report, &uri, &agreed_types, has(3), has(9));
     }
 
+    // Growing data objects (6): a header, its parts, ranges, refusals; it
+    // says itself when protocol 6, Store (4) or the witsml21 types are not
+    // agreed.
+    let agreed_types: Vec<String> = data_objects
+        .iter()
+        .map(|one| one.qualified_type.clone())
+        .collect();
+    crate::growing::run(client, seen, report, &uri, &agreed_types);
+
     // Transactions that write: what a rollback leaves, what a commit keeps.
     if has(18) && has(4) && speaks_resqml20 {
         transaction_checks(client, seen, report, &uri);
@@ -1781,6 +1809,9 @@ xmlns:eml=\"http://www.energistics.org/energyml/data/commonv2\" uuid=\"{object_u
             "needs Store (4) and a resqml20 type to write",
         ));
     }
+
+    // What the certification suite checks of Store (4), and this suite did not.
+    crate::certification_writes::run(client, seen, report, &uri, has(3), has(4) && speaks_resqml20);
 
     // The dataspace goes - only when nothing in it is somebody else's. The
     // suite created it, so nothing should be; a store that let another
@@ -1869,7 +1900,7 @@ xmlns:eml=\"http://www.energistics.org/energyml/data/commonv2\" uuid=\"{object_u
 }
 
 /// The URIs a dataspace lists, or `None` when it would not say.
-fn listing<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> Option<Vec<String>> {
+pub(crate) fn listing<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> Option<Vec<String>> {
     let answer = ask(client, seen, &resources_of(space, 1)).ok()?;
     if exception_of(&answer).is_some() {
         return None;
@@ -1890,7 +1921,12 @@ fn listing<K: Session>(client: &mut K, seen: &mut Seen, space: &str) -> Option<V
 /// What appeared in `space` since `before` that the suite did not write -
 /// what the store made of its own accord (some stores record an
 /// `obj_Activity` per transaction, referencing what it carried).
-fn store_made<K: Session>(client: &mut K, seen: &mut Seen, space: &str, before: &[String]) -> Vec<String> {
+pub(crate) fn store_made<K: Session>(
+    client: &mut K,
+    seen: &mut Seen,
+    space: &str,
+    before: &[String],
+) -> Vec<String> {
     listing(client, seen, space)
         .unwrap_or_default()
         .into_iter()
@@ -1919,7 +1955,7 @@ fn kept_because(made: &[String]) -> String {
 }
 
 /// The report's head says it once per dataspace.
-fn note_kept(report: &mut Report, space: &str, made: &[String]) {
+pub(crate) fn note_kept(report: &mut Report, space: &str, made: &[String]) {
     let note = format!(
         "Nothing the suite wrote in {space} was deleted: {}.",
         kept_because(made)
@@ -1950,7 +1986,7 @@ fn is_ours(space: &str, uri: &str) -> bool {
 
 /// The only way the suite deletes an object: one it wrote, in the
 /// dataspace it created. Anything else is refused here, never sent.
-fn delete_ours<K: Session>(
+pub(crate) fn delete_ours<K: Session>(
     client: &mut K,
     seen: &mut Seen,
     space: &str,
@@ -3070,7 +3106,7 @@ pub(crate) fn exception_of(deliveries: &[Delivery]) -> Option<String> {
 
 /// A request that must be refused with `expected`, and what came instead.
 #[allow(clippy::too_many_arguments)]
-fn expect_error<K: Session, M: EtpMessage>(
+pub(crate) fn expect_error<K: Session, M: EtpMessage>(
     client: &mut K,
     seen: &mut Seen,
     report: &mut Report,

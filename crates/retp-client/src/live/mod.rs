@@ -37,6 +37,14 @@
 //! between them is bounded ([`LiveSettings::queue`]): when it is full the
 //! newest arrivals are dropped and counted ([`LiveSession::dropped`]).
 //!
+//! Channels (protocols 21 and 1) are routed the same way, and have their calls that subscribe
+//! **and** route, in the order that loses nothing: [`LiveSession::subscribe_channels_to`] and
+//! [`LiveSession::start_streaming_to`]. The session stays free for other requests while they
+//! wait: nothing holds it, unlike `channel_events`, which reads on the client it is given. The
+//! parts of a growing data object (protocol 7) are routed by the subscription's uuid
+//! ([`Filter::PartSubscription`]), with [`LiveSession::subscribe_parts_to`]: the live route of
+//! what `PartWatcher` waits for on the client it holds.
+//!
 //! What no route selects stays where [`AsyncClient`]
 //! keeps it. Note that an arrival taken from a protocol that is routed, but
 //! that no route of that protocol selects (a [`Filter::Subscription`] for
@@ -58,6 +66,8 @@
 //! ```
 
 mod blocking;
+mod channels;
+mod parts;
 mod task;
 mod watch;
 mod ws;
@@ -74,6 +84,7 @@ use retp_proto::probe::{self, HandshakeSettings};
 use retp_proto::wire::EtpError;
 use retp_types::datatypes::Uuid;
 
+pub use channels::ChannelsSubscribed;
 pub use destination::{Callback, Console, Destination, JsonLines, Queue, as_json, as_line};
 
 use crate::native::Connect;
@@ -82,14 +93,20 @@ use crate::{AsyncClient, ClientError, SystemClock, TransportError};
 
 /// The sub-protocol of the store notifications (`StoreNotification`).
 const NOTIFICATION_PROTOCOL: i32 = 5;
+/// The sub-protocol of the notifications of growing data objects' parts (`GrowingObjectNotification`).
+const PART_NOTIFICATION_PROTOCOL: i32 = 7;
 
 /// What arrives unasked, routed to a destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
-    /// Everything that arrives unasked for this sub-protocol (5: StoreNotification, 21: channels, ...).
+    /// Everything that arrives unasked for this sub-protocol (5: StoreNotification, 7: parts of
+    /// growing objects, 1 and 21: channels, ...).
     Protocol(i32),
     /// The notifications of one subscription (protocol 5), by the subscription's request uuid.
     Subscription(Uuid),
+    /// The notifications of one subscription to parts (protocol 7), by the subscription's request
+    /// uuid (`PartSubscription::request_uuid`).
+    PartSubscription(Uuid),
     /// The session's own events: a fault the server sent, the authorization running out,
     /// a request timed out, the session closed.
     Session,
@@ -101,14 +118,25 @@ impl Filter {
         match self {
             Filter::Protocol(p) => Some(*p),
             Filter::Subscription(_) => Some(NOTIFICATION_PROTOCOL),
+            Filter::PartSubscription(_) => Some(PART_NOTIFICATION_PROTOCOL),
             Filter::Session => None,
         }
     }
 }
 
 /// A route, to remove it.
+///
+/// A route carries the identity of the live session that made it, next to its own number: the
+/// numbers restart at 1 in each session, so a route kept past a reconnection would otherwise
+/// name a **different** route of the new session. A session refuses a route that is not its own
+/// (see [`LiveSession::owns`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RouteId(u64);
+pub struct RouteId {
+    /// The routing table (so the live session) that numbered the route.
+    owner: u64,
+    /// The number within that table, from 1.
+    number: u64,
+}
 
 /// Bounds of the live session.
 #[derive(Debug, Clone)]
@@ -276,7 +304,7 @@ impl LiveSession {
             client.set_keepalive(Some(period));
         }
 
-        let routing = Arc::new(task::Routing::default());
+        let routing = Arc::new(task::Routing::new());
         let shared = Arc::new(task::Shared::default());
         let (failed_tx, failed_rx) = std::sync::mpsc::channel();
         let threads = task::start(
@@ -363,7 +391,26 @@ impl LiveSession {
         self.routing.add(filter, to)
     }
 
-    /// Stop routing.
+    /// Whether `route` was made by **this** live session. A route of another session (an older
+    /// one, before a reconnection, say) is not found here: [`LiveSession::unroute`] leaves the
+    /// routes of this session alone for it, and the `unsubscribe_*_from` and `stop_streaming_from`
+    /// calls refuse it by name ([`ClientError::Invalid`]) before sending anything.
+    pub fn owns(&self, route: RouteId) -> bool {
+        self.routing.owns(route)
+    }
+
+    /// The refusal of a route this session did not make.
+    pub(super) fn refuse_foreign(&self, route: RouteId) -> Result<(), ClientError> {
+        if self.owns(route) {
+            Ok(())
+        } else {
+            Err(ClientError::Invalid(EtpError::EINVALID_STATE.with_detail(
+                "this route was made by another live session (an earlier connection): it is not this session's to end",
+            )))
+        }
+    }
+
+    /// Stop routing. A route another session made is ignored (it names none of this session's).
     pub fn unroute(&self, route: RouteId) {
         if let Some(protocol) = self.routing.remove(route) {
             self.client.unsubscribe(protocol);

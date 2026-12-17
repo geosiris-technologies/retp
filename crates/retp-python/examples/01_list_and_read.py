@@ -27,7 +27,9 @@ def main(url: str, dataspace: str, array_path: str = "") -> None:
             return
 
         uri = listed["resources"][0]["uri"]
-        obj = session.get_object(uri)
+        obj, notes = session.get_object(uri)
+        if notes:
+            print("read with assumptions:", notes)
         print(obj["$type"], obj.get("Citation", {}).get("Title"))
 
         # An object does not contain its numbers: it names arrays. The path to

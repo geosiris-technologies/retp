@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(push)* `push::Report::is_complete`: the one definition of a push that did everything (not stopped, nothing left out)
+- *(convert)* `convert::arrays::array_to_wire` (numbers and strings) and `booleans_to_wire`: the one public door from typed values to the wire `Array`, replacing the private `push::to_wire`; `array_data_to_etp` goes through it
+- *(pack)* `pack::save`, `save_with` and `packed_array_data`: a downloaded package to disk (the archive, then each array beside it through a writer or an `ArrayBackend`); a file name that leaves the archive's folder is refused. The CLI's `download-epc` goes through it
+
 ## [0.5.0](https://github.com/geosiris-technologies/retp/compare/energyml-etp-store-v0.4.0...energyml-etp-store-v0.5.0) - 2026-12-03
 
 ### Added

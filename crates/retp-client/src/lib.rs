@@ -37,6 +37,7 @@ pub mod channels;
 mod client;
 mod clock;
 pub mod engine;
+pub mod growing;
 mod headers;
 pub mod notifications;
 mod offer;
@@ -88,6 +89,8 @@ pub use transport::{HandshakeRefusal, Transport, TransportError, browser_fetch_h
 pub mod asynchronous {
     pub use crate::arrays::asynchronous::*;
     pub use crate::channels::asynchronous::*;
+    pub use crate::growing::asynchronous::*;
+    pub use crate::growing::notification::asynchronous::*;
     pub use crate::notifications::asynchronous::*;
     pub use crate::operations::asynchronous::*;
 }

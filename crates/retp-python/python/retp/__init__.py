@@ -17,11 +17,12 @@ Objects cross as dictionaries (the EnergyML JSON encoding, every node carrying
 its `$type`); arrays cross as numpy arrays.
 """
 
-from ._core import connect, plan_push, uri
+from ._core import connect, md_interval, plan_push, probe, uri
 from .errors import (
     AnswerRefused,
     AuthorizationNeeded,
     ConnectionLost,
+    Incomplete,
     LocalError,
     NotSent,
     OutcomeUnknown,
@@ -33,12 +34,13 @@ from .errors import (
     TimedOut,
     Unsupported,
 )
-from .session import Session, Transaction
+from .session import Session, Subscription, Transaction
 
 __all__ = [
     "AnswerRefused",
     "AuthorizationNeeded",
     "ConnectionLost",
+    "Incomplete",
     "LocalError",
     "NotSent",
     "OutcomeUnknown",
@@ -48,10 +50,13 @@ __all__ = [
     "Session",
     "SessionBusy",
     "SessionRefused",
+    "Subscription",
     "TimedOut",
     "Transaction",
     "Unsupported",
     "connect",
+    "md_interval",
     "plan_push",
+    "probe",
     "uri",
 ]

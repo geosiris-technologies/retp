@@ -38,11 +38,18 @@ pub const EVERY_RELEASE: &[&str] = &[
 ];
 
 /// The protocols a reading client implements, as their customer: Discovery
-/// (3), Store (4), DataArray (9), Dataspace (24), SupportedTypes (25). Each
-/// has a handler that forwards what the store sends unasked - nothing is
-/// announced that nothing handles. A server that lacks one agrees to the
-/// others.
-pub const READING: &[i32] = &[1, 3, 4, 5, 9, 21, 24, 25];
+/// (3), Store (4), GrowingObject (6, `growing.rs`), GrowingObjectNotification
+/// (7, `growing/notification.rs`), DataArray (9), Dataspace (24),
+/// SupportedTypes (25). Each has a handler that forwards what the store
+/// sends unasked - nothing is announced that nothing handles. A server that
+/// lacks one agrees to the others.
+///
+/// GrowingObject is read *and* written by the same messages (§11.2.1): it
+/// is here because a reader needs its reads, and a store judges a write by
+/// the user's rights, not by the client's offer. GrowingObjectNotification
+/// only reads: a subscription to the parts of a growing data object
+/// (§12.2.1.1).
+pub const READING: &[i32] = &[1, 3, 4, 5, 6, 7, 9, 21, 24, 25];
 
 /// The protocols a writing client implements: [`READING`] and **Transaction
 /// (18)**.
@@ -51,7 +58,7 @@ pub const READING: &[i32] = &[1, 3, 4, 5, 9, 21, 24, 25];
 /// above is what keeps an offer honest - *nothing is announced that nothing
 /// handles*. A client that only reads has no use for a transaction, and a
 /// store is entitled to read the announcement as a statement of intent.
-pub const WRITING: &[i32] = &[1, 3, 4, 5, 9, 18, 21, 24, 25];
+pub const WRITING: &[i32] = &[1, 3, 4, 5, 6, 7, 9, 18, 21, 24, 25];
 
 /// The formats a reading client reads objects in, by preference: XML, and
 /// the JSON of EnergyML (§5.3.1 `supportedFormats`).

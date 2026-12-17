@@ -23,7 +23,8 @@ use retp_avro::EtpMessage;
 use retp_proto::connection::{Connection, Event, Handler, Resumable, State, Step};
 use retp_proto::credentials::Credentials;
 use retp_proto::negotiate::{Negotiated, Offer};
-use retp_proto::wire::{Delivery, Incident, Options, Place, Tolerance};
+use retp_proto::wire::{Body, Delivery, Incident, Options, Place, Tolerance};
+use retp_types::dispatch::Message;
 
 use crate::TransportError;
 use crate::client::{Acknowledged, ClientError};
@@ -61,6 +62,12 @@ pub struct Engine {
     /// What arrives unasked for these protocols is kept apart, per
     /// protocol, for whoever subscribed - a stream read on its own.
     subscriptions: BTreeMap<i32, VecDeque<Event>>,
+    /// The parts of a multipart `RangeReplaced` (21, §19.3.7) or
+    /// `PartsReplacedByRange` (7, §12.3.6) that arrived and wait for the
+    /// last one, by protocol and the id of the first part. Their data is
+    /// what the replacement is made of, all of it: they are given as one
+    /// delivery when the last is in ([`Engine::gather`]).
+    gathering: BTreeMap<(i32, i64), Delivery>,
     ask_acknowledge: bool,
     awaiting_ack: BTreeMap<i64, (&'static str, i64)>,
     acknowledged: Vec<Acknowledged>,
@@ -109,6 +116,7 @@ impl Engine {
             lost: None,
             unsolicited: VecDeque::new(),
             subscriptions: BTreeMap::new(),
+            gathering: BTreeMap::new(),
             ask_acknowledge: false,
             awaiting_ack: BTreeMap::new(),
             acknowledged: Vec::new(),
@@ -188,6 +196,7 @@ impl Engine {
         let ended = Event::Closed {
             reason: format!("the connection is lost: {why}"),
         };
+        self.drop_gathering();
         for kept in self.subscriptions.values_mut() {
             kept.push_back(ended.clone());
         }
@@ -466,8 +475,21 @@ impl Engine {
             .is_some_and(|kept| !kept.is_empty())
     }
 
-    /// An unasked delivery goes to its subscription when there is one.
+    /// An unasked delivery goes to its subscription when there is one. The
+    /// parts of a multipart replacement are held back until the last, and
+    /// kept as the one delivery they make.
     fn unasked(&mut self, event: Event) {
+        match event {
+            Event::Delivered(delivery) => {
+                if let Some(whole) = self.gather(delivery) {
+                    self.keep(Event::Delivered(whole));
+                }
+            }
+            other => self.keep(other),
+        }
+    }
+
+    fn keep(&mut self, event: Event) {
         if let Event::Delivered(delivery) = &event
             && let Some(kept) = self.subscriptions.get_mut(&delivery.header.protocol)
         {
@@ -475,6 +497,81 @@ impl Engine {
             return;
         }
         self.unsolicited.push_back(event);
+    }
+
+    /// A multipart `RangeReplaced` / `PartsReplacedByRange` carries the data
+    /// of the replaced range **across all its messages** (§19.3.7, §12.3.6):
+    /// applied part by part, each would erase the one before. So the parts
+    /// are held, their data joined in order, and the whole is given once the
+    /// last has come: the first part's header and fields, `last` set. Any
+    /// other delivery passes through (`Some`); a part still waiting does not
+    /// (`None`).
+    fn gather(&mut self, mut delivery: Delivery) -> Option<Delivery> {
+        let protocol = delivery.header.protocol;
+        match delivery.place {
+            Place::Opens if !delivery.last && Self::is_replacement(&delivery) => {
+                self.gathering
+                    .insert((protocol, delivery.header.message_id), delivery);
+                None
+            }
+            Place::Continues { first } => {
+                let Some(mut held) = self.gathering.remove(&(protocol, first)) else {
+                    return Some(delivery);
+                };
+                if !Self::join(&mut held, &mut delivery) {
+                    // Not what the first part was: nothing is made of it, so
+                    // what was held goes on as it came, before this one.
+                    self.keep(Event::Delivered(held));
+                    return Some(delivery);
+                }
+                if delivery.last {
+                    held.last = true;
+                    Some(held)
+                } else {
+                    self.gathering.insert((protocol, first), held);
+                    None
+                }
+            }
+            _ => Some(delivery),
+        }
+    }
+
+    fn is_replacement(delivery: &Delivery) -> bool {
+        matches!(
+            &delivery.body,
+            Body::Message(Message::RangeReplaced(_) | Message::PartsReplacedByRange(_))
+        )
+    }
+
+    /// Add the data of `part` to `held`, when both are the same message.
+    fn join(held: &mut Delivery, part: &mut Delivery) -> bool {
+        match (&mut held.body, &mut part.body) {
+            (Body::Message(Message::RangeReplaced(a)), Body::Message(Message::RangeReplaced(b))) => {
+                a.data.append(&mut b.data);
+                true
+            }
+            (
+                Body::Message(Message::PartsReplacedByRange(a)),
+                Body::Message(Message::PartsReplacedByRange(b)),
+            ) => {
+                a.parts.append(&mut b.parts);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The session is over: a replacement whose last part never came is not
+    /// applied - half a range replaced is a wrong table. Said, not silent.
+    fn drop_gathering(&mut self) {
+        for ((protocol, first), _) in std::mem::take(&mut self.gathering) {
+            tracing::warn!(
+                target: "retp_client",
+                protocol,
+                first_message = first,
+                "a multipart replacement of a range was cut before its last part: it is dropped, not applied half"
+            );
+        }
     }
 
     /// Put what a step sends in the outbox, and sort its events: an
@@ -599,6 +696,7 @@ impl Engine {
                         reason: reason.clone(),
                     }));
                 }
+                self.drop_gathering();
                 // Every stream hears the end too - see `lost`.
                 for kept in self.subscriptions.values_mut() {
                     kept.push_back(Event::Closed {

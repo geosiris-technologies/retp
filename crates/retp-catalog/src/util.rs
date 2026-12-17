@@ -108,8 +108,9 @@ pub(crate) fn shout(text: &str) -> String {
 }
 
 /// Whether a URL carries credentials (`https://user:pw@host/`): the part
-/// between `://` and the next `/`, `?` or `#` holds an `@`.
-pub(crate) fn has_credentials(url: &str) -> bool {
+/// between `://` and the next `/`, `?` or `#` holds an `@`. The one rule for it: the catalogue
+/// refuses such a URL in an entry, and the Python bridge refuses it at `connect`.
+pub fn has_credentials(url: &str) -> bool {
     let Some((_, rest)) = url.split_once("://") else {
         return false;
     };

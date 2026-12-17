@@ -734,6 +734,9 @@ pub mod names {
     /// `MaxDataObjectSize` - an endpoint, protocol **and** object-type
     /// capability; [`super::data_object_size`] says how the three combine.
     pub const MAX_DATA_OBJECT_SIZE: &str = "MaxDataObjectSize";
+    /// `MaxPartSize` - an endpoint capability (§3.3.2.5): the largest part
+    /// of a growing data object one request or response may carry.
+    pub const MAX_PART_SIZE: &str = "MaxPartSize";
     /// `MaxWebSocketMessagePayloadSize`.
     pub const MAX_WEBSOCKET_MESSAGE_PAYLOAD_SIZE: &str = "MaxWebSocketMessagePayloadSize";
     /// `MaxWebSocketFramePayloadSize`.

@@ -24,6 +24,9 @@ is not compiled for wasm.
 | `download-epc <url> <dataspace>` | a dataspace as an EPC, arrays in HDF5 files beside it; `--out`, `--only`, `--with-references`, `--no-arrays` | the package, and what was `left out:` |
 | `create-dataspace`, `delete-dataspace` | create a dataspace; delete one **and everything in it** | the dataspace |
 | `push <url> <file.epc> <dataspace>` | send an EPC, objects and arrays, in islands of short transactions; `--plan` prints the islands and sends nothing | every island; the exit code says whether all went |
+| `put-parts <url> <URI> [FILE\|-]` | append the parts of a [growing data object](growing.md) (protocol 6) from rows of a file, of standard input, or of a file followed as it grows; `--batch-size`, `--batch-wait`, `--period`, `--journal`, `--create` | one line per batch; the exit code says whether every part was acknowledged |
+| `watch-parts <url> <URI>` | the changes of a growing data object's parts as they come (protocol 7, or 5); `--format jsonl` | one line per event |
+| `get-parts`, `delete-parts`, `replace-parts`, `parts-changes` | read, delete, replace the parts of a growing data object; the intervals that changed | one line per part |
 | `shell <url>` | **one** session, then commands one per line | what each command prints |
 | `mcp <url>` | an MCP server over stdio, on one dataspace (feature `mcp`); see [MCP server](mcp.md) | nothing on stdout but the MCP protocol; logs on stderr |
 | `server add\|list\|show\|remove\|test\|default` | the [server catalogue](#server-catalogue): servers by name, secrets by reference | one line per server; a verdict per step |

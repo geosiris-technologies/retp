@@ -84,7 +84,18 @@ name = "live_blocking"
 path = "tests/live_blocking.rs"
 required-features = ["live"]
 
+[[test]]
+name = "live_streams"
+path = "tests/live_streams.rs"
+required-features = ["live"]
+
 [[example]]
 name = "renew_on_warning"
 path = "examples/renew_on_warning.rs"
 required-features = ["live"]
+
+# A writer, watchers and a reader on one growing data object of a real
+# server (protocols 6 and 7); writes only when RETP_WRITE_DATASPACE is set.
+[[example]]
+name = "growing_scenarios"
+path = "examples/growing_scenarios.rs"

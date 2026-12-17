@@ -24,7 +24,8 @@ use tokio::time::Instant;
 
 use super::destination::Destination;
 use super::ws::Ws;
-use super::{Filter, NOTIFICATION_PROTOCOL, RouteId};
+use super::{Filter, NOTIFICATION_PROTOCOL, PART_NOTIFICATION_PROTOCOL, RouteId};
+use crate::growing::notification::PartNotification;
 use crate::native::CertificateCheck;
 use crate::notifications::Notification;
 use crate::{AsyncClient, Clock, Sink, SystemClock, TransportError};
@@ -77,17 +78,37 @@ struct Table {
     routes: Vec<Route>,
 }
 
+/// The identity of the next routing table: one per live session, for the life of the process.
+static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+
 /// Where what arrives unasked goes; shared by the session and the task.
-#[derive(Default)]
 pub(super) struct Routing {
+    /// Who numbered the routes of this table: put in each [`RouteId`], so that another
+    /// session's route is never taken for one of ours.
+    owner: u64,
     table: Mutex<Table>,
 }
 
 impl Routing {
+    pub(super) fn new() -> Self {
+        Routing {
+            owner: NEXT_OWNER.fetch_add(1, Ordering::Relaxed),
+            table: Mutex::new(Table::default()),
+        }
+    }
+
+    /// Whether `id` was numbered by this table.
+    pub(super) fn owns(&self, id: RouteId) -> bool {
+        id.owner == self.owner
+    }
+
     pub(super) fn add(&self, filter: Filter, to: Arc<dyn Destination>) -> RouteId {
         let mut table = locked(&self.table);
         table.next += 1;
-        let id = RouteId(table.next);
+        let id = RouteId {
+            owner: self.owner,
+            number: table.next,
+        };
         table.routes.push(Route { id, filter, to });
         id
     }
@@ -96,6 +117,7 @@ impl Routing {
     /// apart, that protocol is returned: the client can stop keeping it.
     pub(super) fn remove(&self, id: RouteId) -> Option<i32> {
         let mut table = locked(&self.table);
+        // `RouteId` compares its owner too: a route of another session is not found.
         let at = table.routes.iter().position(|r| r.id == id)?;
         let removed = table.routes.remove(at);
         let protocol = removed.filter.protocol()?;
@@ -194,17 +216,32 @@ impl Collector {
             return;
         }
         let protocols: BTreeSet<i32> = routes.iter().filter_map(|r| r.filter.protocol()).collect();
-        let by_subscription = routes.iter().any(|r| matches!(r.filter, Filter::Subscription(_)));
+        let by_subscription = routes
+            .iter()
+            .any(|r| matches!(r.filter, Filter::Subscription(_) | Filter::PartSubscription(_)));
         for protocol in protocols {
             for event in self.client.events(protocol) {
-                let subscription = (by_subscription && protocol == NOTIFICATION_PROTOCOL)
-                    .then(|| Notification::of(event.clone()).subscription())
-                    .flatten();
+                // The uuid a notification of protocol 5 or a part notification of protocol 7
+                // repeats for its subscription; the other protocols have none.
+                let subscription = if by_subscription {
+                    match protocol {
+                        NOTIFICATION_PROTOCOL => Notification::of(event.clone()).subscription(),
+                        PART_NOTIFICATION_PROTOCOL => PartNotification::of(event.clone()).subscription(),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 let targets = routes
                     .iter()
                     .filter(|r| match &r.filter {
                         Filter::Protocol(p) => *p == protocol,
-                        Filter::Subscription(wanted) => Some(*wanted) == subscription,
+                        Filter::Subscription(wanted) => {
+                            protocol == NOTIFICATION_PROTOCOL && Some(*wanted) == subscription
+                        }
+                        Filter::PartSubscription(wanted) => {
+                            protocol == PART_NOTIFICATION_PROTOCOL && Some(*wanted) == subscription
+                        }
                         Filter::Session => false,
                     })
                     .map(|r| (r.id, r.to.clone()))

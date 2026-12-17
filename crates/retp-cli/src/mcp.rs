@@ -166,7 +166,13 @@ pub(crate) fn run(args: McpArgs) -> Result<ExitCode> {
     // Before connecting: what is refused costs no login and no session.
     let limits = check(&args)?;
 
-    // A read-only session: `reading_client`'s offer announces no writing.
+    // A session for reading: `reading_client`'s offer announces no
+    // Transaction (18). It does announce GrowingObject (6) and its
+    // notifications (7), whose protocol 6 messages read and write alike
+    // (ETP v1.2 §11.2.1), so the offer alone does not make the session
+    // read-only: what does is that the tools served (`energyml-mcp`'s
+    // list, find, describe, references, arrays and store info) only read,
+    // and none of them calls protocol 6 or 7.
     let mut session = args.server.open_for(false)?;
 
     let dataspace = match &args.dataspace {

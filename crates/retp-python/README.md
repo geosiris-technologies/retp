@@ -15,7 +15,7 @@ with retp.connect("wss://etp.example.org/", token=token) as session:
         print(space["path"], space["uri"])
 
     listed = session.resources("demo")
-    objects, errors = session.get_objects([r["uri"] for r in listed["resources"]])
+    objects, errors, notes = session.get_objects([r["uri"] for r in listed["resources"]])
 
     values, dimensions = session.read_array(uri, "/RESQML/.../points")
     points = values.reshape(dimensions)
@@ -36,6 +36,9 @@ with retp.connect(url, token=token, writing=True) as session:
 
 **One thread at a time.** A session handles one request at a time: another
 thread that calls it meanwhile gets `retp.SessionBusy`, and nothing is sent.
+
+**Typed.** The package ships `.pyi` stubs and `py.typed`: editors and type checkers
+know every method of `Session`, its keywords and the shape of what it returns.
 
 **It is only a bridge.** Every operation is a call into the Rust library
 (`retp-client`, `energyml-etp-store`); the Python layer converts arguments and

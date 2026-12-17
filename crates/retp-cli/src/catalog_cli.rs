@@ -45,7 +45,14 @@ fn reserved() -> Reserved {
 
 /// The commands that write. TODO(verify): a test compares this list with the
 /// commands the shell refuses to replay (`replays` in `etp.rs`).
-const WRITING: [&str; 3] = ["create-dataspace", "delete-dataspace", "push"];
+const WRITING: [&str; 6] = [
+    "create-dataspace",
+    "delete-dataspace",
+    "push",
+    "put-parts",
+    "delete-parts",
+    "replace-parts",
+];
 
 fn grammar() -> Grammar {
     Grammar {

@@ -176,3 +176,34 @@ fn a_read_only_session_refuses_to_write_by_name() {
     assert_eq!(refusal.kind, Kind::Unsupported);
     assert!(refusal.message.contains("writing=True"), "{}", refusal.message);
 }
+
+/// A URL that carries credentials is refused by name, and the message does not repeat it (the
+/// URL is what holds them): it would otherwise reach `repr`, `url` and the messages.
+/// Break: take `refuse_url_credentials` out of `check_transport` - the URL is accepted.
+#[test]
+fn a_url_with_credentials_is_refused_and_the_message_does_not_repeat_them() {
+    for url in [
+        "wss://someone:pa55word@etp.example.org/",
+        "https://someone@etp.example.org/api",
+    ] {
+        let mut given = options(url);
+        given.rest = url.starts_with("https");
+        let refusal = given.endpoint().expect_err("credentials in a URL");
+        assert_eq!(refusal.kind, Kind::BadArgument);
+        assert!(refusal.message.contains("credentials"), "{}", refusal.message);
+        assert!(
+            !refusal.message.contains("pa55word") && !refusal.message.contains("someone"),
+            "{}",
+            refusal.message
+        );
+    }
+}
+
+/// A probe refuses it the same way, before it names the URL in any message.
+#[test]
+fn a_probe_refuses_a_url_with_credentials_too() {
+    let refusal = retp_python::describe::probe(options("ws://someone:pa55word@etp.example.org/"))
+        .expect_err("credentials in a URL");
+    assert_eq!(refusal.kind, Kind::BadArgument);
+    assert!(!refusal.message.contains("pa55word"), "{}", refusal.message);
+}

@@ -1,4 +1,4 @@
-from ._core import connect as connect, plan_push as plan_push, uri as uri
+from ._core import connect as connect, plan_push as plan_push, probe as probe, uri as uri
 from .errors import (
     AnswerRefused as AnswerRefused,
     AuthorizationNeeded as AuthorizationNeeded,
@@ -34,5 +34,6 @@ __all__ = [
     "Unsupported",
     "connect",
     "plan_push",
+    "probe",
     "uri",
 ]

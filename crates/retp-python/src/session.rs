@@ -36,14 +36,15 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use energyml_core::identifiers::{EtpUri, QualifiedType, normalize_uuid};
 use energyml_core::registry::{ReadMode, Registry};
 use energyml_etp_store::convert::arrays::{array_to_wire, booleans_to_wire};
 use energyml_etp_store::pack::{Packed, Saved, Wanted, pack, save_with};
 use energyml_etp_store::push::{
-    Budget, Diagnosis, Island, NoPlan, Options, Plan, Refusal, SkipReason, Skipped, Split, SplitIsland, Stop,
+    Budget, Diagnosis, Island, NoPlan, Options, Plan, Progress, Refusal, SkipReason, Skipped, Split, SplitIsland,
+    Stop,
     WellKnown, WriteFormat, chosen, dry_run, push, push_resumable, reconnecting,
 };
 use energyml_etp_store::{DEFAULT_MESSAGE, read_object};
@@ -53,16 +54,19 @@ use energyml_storage::backend::ArrayBackend;
 use energyml_storage::storage::EnergymlStorage;
 use retp_avro::Avro;
 use retp_client::arrays::{
-    Array, ArrayFailure, Block, Declaration, Decoded, Grouping, SubarrayWrite, array_metadata,
+    Array, ArrayFailure, ArrayProgress, Block, Declaration, Decoded, Grouping, SubarrayWrite, array_metadata,
     declare_arrays, read_arrays, read_regions, write_arrays_with, write_subarrays,
 };
 use retp_client::channels::{channel_metadata, get_ranges};
 use retp_client::download::{Download, DownloadError, DownloadReport, Stopped, download_resumable};
 use retp_client::login::{Choice, LoginError};
 use retp_client::native::{self, CertificateCheck, Connect, Endpoint, Remote, Reopen, Resuming};
+use retp_client::notifications::{Changes, changes_since};
+use retp_client::rest::Prefetch;
 use retp_client::resume::{Came, Retry, RunError, RunEvent, Setback};
 use retp_client::{
-    Blocking, ClientError, Ended, Opened, ResourceQuery, Transaction, blocking, commit_transaction,
+    Blocking, ClientError, CredentialSource, Ended, Opened, ResourceQuery, SourceError, Transaction, blocking,
+    commit_transaction,
     custom_data_json, custom_data_strings, custom_data_value, dataspace_uri, delete_data_objects,
     delete_dataspaces, get_data_objects, list_dataspaces, list_resources, list_supported_types,
     plain_text_warning, put_dataspaces, reading_client, rollback_transaction, start_transaction,
@@ -74,7 +78,9 @@ use retp_proto::probe::Profile;
 use retp_types::datatypes::ErrorInfo;
 use retp_types::datatypes::channel_data::ChannelRangeInfo;
 use retp_types::datatypes::data_array_types::DataArrayIdentifier;
-use retp_types::datatypes::object::{ContextScopeKind, Dataspace};
+use retp_types::datatypes::object::{ActiveStatusKind, ContextScopeKind, Dataspace, Resource};
+
+use crate::describe::{NegotiatedInfo, data_values};
 
 /// The name this client announces in `RequestSession`.
 pub const APPLICATION_NAME: &str = "retp-python";
@@ -305,9 +311,34 @@ pub struct ConnectOptions {
     pub keepalive_seconds: Option<u64>,
     /// How many requests of one operation are in flight at once.
     pub at_once: Option<usize>,
+    /// Headers the server wants in addition, sent with every request (the handshake, the
+    /// probe, each REST call): `retp_client::ExtraHeaders::with`, which holds the value of a
+    /// header whose name says it carries a secret (`x-api-key`) as a secret. The command line's
+    /// `--header NAME=VALUE`. [`ConnectOptions::partition`] is the shortcut for
+    /// `data-partition-id`; giving both for that name is refused (`Twice`).
+    pub headers: Vec<(String, String)>,
+    /// Where the credentials come from when one token is not enough
+    /// (`retp_client::CredentialSource`): asked when the session opens, when it is renewed
+    /// ([`Session::renew`]), and for each REST request. It replaces `token` and the other
+    /// logins: giving both is refused by name.
+    pub token_source: Option<Arc<dyn retp_client::CredentialSource>>,
 }
 
 impl ConnectOptions {
+    /// Whether a way in other than a token source was given (a token, or a field of a login).
+    fn login_given(&self) -> bool {
+        let login = &self.login;
+        self.token.is_some()
+            || login.user.is_some()
+            || login.password.is_some()
+            || login.token_url.is_some()
+            || login.azure_tenant.is_some()
+            || login.cognito_region.is_some()
+            || login.client_id.is_some()
+            || login.client_secret.is_some()
+            || login.oauth_scope.is_some()
+    }
+
     /// The URL, validated, the login turned into credentials, and the
     /// warnings the library has about the connection.
     ///
@@ -323,7 +354,17 @@ impl ConnectOptions {
                 "at_once must be at least 1 (1 sends the requests one after the other)",
             ));
         }
-        let credentials = self.credentials()?;
+        let credentials = if self.token_source.is_some() {
+            if self.login_given() {
+                return Err(Failure::bad_argument(
+                    "a token source replaces the token and the other logins: give one way in, not both",
+                ));
+            }
+            // The source gives the credentials, each time they are needed.
+            None
+        } else {
+            self.credentials()?
+        };
         let certificates = if self.insecure {
             CertificateCheck::Skip
         } else {
@@ -334,16 +375,21 @@ impl ConnectOptions {
             .flatten()
             .collect();
         // The data partition of OSDU's Reservoir DDMS is a header of the server, like any other.
-        let headers = match self.partition {
+        let mut headers = match self.partition {
             Some(partition) => retp_client::ExtraHeaders::new()
                 .with("data-partition-id", partition)
                 .map_err(|why| Failure::bad_argument(format!("the partition is refused: {why}")))?,
             None => retp_client::ExtraHeaders::new(),
         };
+        // The refusal names the header, never its value (`HeaderRefusal`).
+        for (name, value) in self.headers {
+            headers = headers
+                .with(name, value)
+                .map_err(|why| Failure::bad_argument(format!("a header is refused: {why}")))?;
+        }
         Ok((
             Endpoint {
                 url: self.url,
-                // The other headers are not bridged yet: the partition is the only one.
                 headers,
                 credentials,
                 certificates,
@@ -480,6 +526,55 @@ pub struct ResourceRow {
     pub store_last_write: i64,
     /// `storeCreated`.
     pub store_created: i64,
+    /// `alternateUris`: the other URIs the store knows it by.
+    pub alternate_uris: Vec<String>,
+    /// `activeStatus`: `active` or `inactive` ([`active_status_name`]).
+    pub active_status: &'static str,
+    /// Its `customData`, each value as JSON text, as for a dataspace.
+    pub custom_data: Vec<(String, String)>,
+    /// The keys of `customData` whose value plain JSON does not carry, named rather than dropped.
+    pub notes: Vec<String>,
+}
+
+/// `active` or `inactive`: the two `ActiveStatusKind`s, as a Python caller says them.
+pub fn active_status_name(kind: ActiveStatusKind) -> &'static str {
+    match kind {
+        ActiveStatusKind::Active => "active",
+        ActiveStatusKind::Inactive => "inactive",
+    }
+}
+
+/// `active_status=` as a caller gives it: `None` (every status, the library's default), `active` or
+/// `inactive`, in any case. Another word is refused by name.
+pub fn parse_active_status(name: Option<&str>) -> Result<Option<ActiveStatusKind>, Failure> {
+    match name.map(str::to_ascii_lowercase).as_deref() {
+        None => Ok(None),
+        Some("active") => Ok(Some(ActiveStatusKind::Active)),
+        Some("inactive") => Ok(Some(ActiveStatusKind::Inactive)),
+        Some(_) => Err(Failure::bad_argument(format!(
+            "active_status `{}` is not one of active, inactive (or None, for every status)",
+            name.unwrap_or_default()
+        ))),
+    }
+}
+
+/// A listed resource as it crosses: the library's `Resource`, flattened, with the fields a store
+/// may fill in beyond its name (`alternateUris`, `activeStatus`, `customData`).
+pub fn resource_row(one: Resource) -> ResourceRow {
+    let values = data_values(&one.custom_data, "customData");
+    ResourceRow {
+        uri: one.uri,
+        name: one.name,
+        source_count: one.source_count,
+        target_count: one.target_count,
+        last_changed: one.last_changed,
+        store_last_write: one.store_last_write,
+        store_created: one.store_created,
+        alternate_uris: one.alternate_uris,
+        active_status: active_status_name(one.active_status),
+        custom_data: values.rows,
+        notes: values.notes,
+    }
 }
 
 /// An edge between two resources.
@@ -767,6 +862,74 @@ pub struct PushReport {
     /// command line's exit code uses too. Read once, when the report is
     /// flattened, not decided here.
     pub complete: bool,
+    /// The objects the store changed since the caller took them (`expected`), or deleted: with
+    /// `overwrite` they were written over, without it the push stopped before writing
+    /// anything (`energyml_etp_store::push::Report::conflicts`).
+    pub conflicts: Vec<ConflictRow>,
+}
+
+/// An object the store changed since the caller took it
+/// (`energyml_etp_store::push::Conflict`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConflictRow {
+    /// The object, in the destination dataspace.
+    pub uri: String,
+    /// Its `storeLastWrite` as the caller knew it.
+    pub taken: i64,
+    /// Its `storeLastWrite` on the store now; `None` when the store deleted it since.
+    pub store: Option<i64>,
+}
+
+/// What a push says as it goes: `energyml_etp_store::push::Progress`, and the setbacks of a push
+/// that reconnects (`retp_client::resume::RunEvent::Setback`), as rows a Python callable is
+/// called with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PushEvent {
+    /// The plan is made: `islands` to send, `objects` in them.
+    Planned {
+        /// Islands to send.
+        islands: usize,
+        /// Objects in them.
+        objects: usize,
+    },
+    /// One island committed: its `island` rank (0-based) of `of`.
+    Sent {
+        /// Its rank.
+        island: usize,
+        /// Of how many.
+        of: usize,
+    },
+    /// An island was split, and its `into` pieces take its place.
+    Split {
+        /// Its rank: the first piece's.
+        island: usize,
+        /// Into how many pieces.
+        into: usize,
+    },
+    /// The connection fell, or the store was asked for less at a time: what the run did to go
+    /// on, in words ([`setback_note`]).
+    Setback(String),
+}
+
+impl PushEvent {
+    /// The library's progress.
+    pub fn of(progress: Progress) -> Self {
+        match progress {
+            Progress::Planned { islands, objects } => PushEvent::Planned { islands, objects },
+            Progress::Sent { island, of } => PushEvent::Sent { island, of },
+            Progress::Split { island, into } => PushEvent::Split { island, into },
+        }
+    }
+
+    /// `planned`, `sent`, `split` or `setback`: the `event` key of what Python receives.
+    pub fn name(&self) -> &'static str {
+        match self {
+            PushEvent::Planned { .. } => "planned",
+            PushEvent::Sent { .. } => "sent",
+            PushEvent::Split { .. } => "split",
+            PushEvent::Setback(_) => "setback",
+        }
+    }
 }
 
 impl PushReport {
@@ -824,6 +987,15 @@ impl PushReport {
                 .into_iter()
                 .map(|warning| (warning.name.to_string(), warning.message))
                 .collect(),
+            conflicts: report
+                .conflicts
+                .into_iter()
+                .map(|one| ConflictRow {
+                    uri: one.uri,
+                    taken: one.taken,
+                    store: one.store,
+                })
+                .collect(),
             complete,
         }
     }
@@ -856,6 +1028,36 @@ struct Recipe {
     keepalive: Option<u64>,
     at_once: Option<usize>,
     rest: bool,
+    /// Where the credentials come from, when they are not fixed ([`ConnectOptions::token_source`]):
+    /// a session that opens again asks it again, it does not reuse the last token.
+    source: Option<Arc<dyn CredentialSource>>,
+}
+
+/// What a session is opened with, beyond its endpoint: the choices of `connect`, as the plain-Rust
+/// layer holds them. `Session::open` builds it from [`ConnectOptions`]; a server named in the
+/// catalogue builds it from its entry (`crate::named`).
+#[derive(Clone, Default)]
+pub struct Shape {
+    /// Qualified types to ask for; every release when empty.
+    pub types: Vec<String>,
+    /// Announce that the session will write.
+    pub writing: bool,
+    /// Ping when the session has been quiet this many seconds; 0 never.
+    pub keepalive: Option<u64>,
+    /// How many requests of one operation are in flight at once.
+    pub at_once: Option<usize>,
+    /// The Reservoir DDMS REST API instead of an ETP WebSocket.
+    pub rest: bool,
+    /// Where the credentials come from, when they are not fixed.
+    pub source: Option<Arc<dyn CredentialSource>>,
+}
+
+/// A source that gave no credentials: the refusal of a session that has none to open with.
+fn source_unavailable(why: SourceError) -> Failure {
+    Failure::new(
+        Kind::AuthorizationNeeded,
+        format!("the token source gave no credentials: {why}"),
+    )
 }
 
 /// Open a session from its recipe: the CLI's own steps (`retp-cli`'s
@@ -877,6 +1079,10 @@ fn open_remote(recipe: &Recipe, lost: Option<Resumable>) -> Result<Remote, Failu
             ));
         }
         let mut client = native::rest_client(&endpoint);
+        if let Some(source) = &recipe.source {
+            // Asked at each request, on the thread that drives it.
+            client = client.with_source(source.clone());
+        }
         if let Some(at_once) = recipe.at_once {
             client = client.with_at_once(at_once);
         }
@@ -884,14 +1090,28 @@ fn open_remote(recipe: &Recipe, lost: Option<Resumable>) -> Result<Remote, Failu
     }
     let types = &recipe.types;
     let (name, version, id) = (APPLICATION_NAME, env!("CARGO_PKG_VERSION"), native::random_uuid());
-    let (offer, handlers) = if recipe.writing {
-        writing_client(name, version, id, types)
-    } else {
-        reading_client(name, version, id, types)
+    // What the session asks for, and the handlers of one attempt (they are consumed by it: a
+    // second attempt, after a refusal of the token, builds them again).
+    let build = || {
+        if recipe.writing {
+            writing_client(name, version, id, types)
+        } else {
+            reading_client(name, version, id, types)
+        }
     };
-    // No type named: whatever the server announces is asked for too.
+    let (offer, _) = build();
+    // No type named: whatever the server announces is asked for too. The probe goes with the
+    // credentials a source gives (some servers want a token even for the probe); one that fails
+    // leaves the offer as it was.
     let offer = if types.is_empty() {
-        native::fit_to_server(&endpoint, offer).0
+        let probing = match &recipe.source {
+            Some(source) => Endpoint {
+                credentials: Some(source.credentials().map_err(source_unavailable)?.credentials),
+                ..endpoint.clone()
+            },
+            None => endpoint.clone(),
+        };
+        native::fit_to_server(&probing, offer).0
     } else {
         offer
     };
@@ -902,15 +1122,30 @@ fn open_remote(recipe: &Recipe, lost: Option<Resumable>) -> Result<Remote, Failu
     if let Some(at_once) = recipe.at_once {
         settings.at_once = at_once;
     }
-    let connect = Connect {
-        endpoint,
-        offer,
-        handlers,
-        max_message: None,
+    let connect = || {
+        let (_, handlers) = build();
+        Connect {
+            endpoint: endpoint.clone(),
+            offer: offer.clone(),
+            handlers,
+            max_message: None,
+        }
     };
-    let live = match lost {
-        None => retp_client::live::LiveSession::connect(connect, settings)?,
-        Some(lost) => retp_client::live::LiveSession::connect_resuming(connect, lost, settings)?,
+    let live = match (lost, &recipe.source) {
+        (None, None) => retp_client::live::LiveSession::connect(connect(), settings)?,
+        (Some(lost), None) => retp_client::live::LiveSession::connect_resuming(connect(), lost, settings)?,
+        // The library calls the source on this thread, and once more after a 401 on the upgrade.
+        (None, Some(source)) => {
+            retp_client::live::LiveSession::connect_with_source(source.clone(), connect, settings)?
+        }
+        // A resumed session is opened over a connection of its own, authorized for itself:
+        // the source's credentials of now. (The library has no resuming opening from a source,
+        // so a session opened this way answers `renew` by naming it, and `reauthorize` serves.)
+        (Some(lost), Some(source)) => {
+            let mut attempt = connect();
+            attempt.endpoint.credentials = Some(source.credentials().map_err(source_unavailable)?.credentials);
+            retp_client::live::LiveSession::connect_resuming(attempt, lost, settings)?
+        }
     };
     if let Some(seconds) = recipe.keepalive {
         live.client()
@@ -922,22 +1157,37 @@ fn open_remote(recipe: &Recipe, lost: Option<Resumable>) -> Result<Remote, Failu
 impl Session {
     /// Open a session ([`open_remote`]), and keep what it was opened from.
     pub fn open(options: ConnectOptions) -> Result<Self, Failure> {
-        let (types, keepalive, at_once, writing, rest) = (
-            options.types.clone(),
-            options.keepalive_seconds,
-            options.at_once,
-            options.writing,
-            options.rest,
-        );
+        let shape = Shape {
+            types: options.types.clone(),
+            writing: options.writing,
+            keepalive: options.keepalive_seconds,
+            at_once: options.at_once,
+            rest: options.rest,
+            source: options.token_source.clone(),
+        };
         let url = options.url.clone();
         let (endpoint, warnings) = options.endpoint()?;
+        Session::open_endpoint(url, endpoint, warnings, shape)
+    }
+
+    /// Open a session on an endpoint already built - what [`Session::open`] does after
+    /// [`ConnectOptions::endpoint`], and what a server named in the catalogue does after its
+    /// entry is resolved (`crate::named`).
+    pub fn open_endpoint(
+        url: String,
+        endpoint: Endpoint,
+        warnings: Vec<String>,
+        shape: Shape,
+    ) -> Result<Self, Failure> {
+        let writing = shape.writing;
         let recipe = Recipe {
             endpoint,
-            types,
+            types: shape.types,
             writing,
-            keepalive,
-            at_once,
-            rest,
+            keepalive: shape.keepalive,
+            at_once: shape.at_once,
+            rest: shape.rest,
+            source: shape.source,
         };
         let remote = open_remote(&recipe, None)?;
         Ok(Session {
@@ -1020,6 +1270,7 @@ impl Session {
         types: Vec<String>,
         edges: bool,
         count: bool,
+        active_status: Option<ActiveStatusKind>,
     ) -> Result<Resources, Failure> {
         if depth < 1 {
             return Err(Failure::bad_argument("depth must be at least 1"));
@@ -1031,7 +1282,8 @@ impl Session {
             data_object_types: types,
             include_edges: edges,
             count_objects: count,
-            active_status: None,
+            // `None` sends `null`: every status.
+            active_status,
         };
         let list = list_resources(self.remote()?, &query)?;
         if let Some(error) = list.ended_by {
@@ -1041,19 +1293,7 @@ impl Session {
             ));
         }
         Ok(Resources {
-            resources: list
-                .resources
-                .into_iter()
-                .map(|one| ResourceRow {
-                    uri: one.uri,
-                    name: one.name,
-                    source_count: one.source_count,
-                    target_count: one.target_count,
-                    last_changed: one.last_changed,
-                    store_last_write: one.store_last_write,
-                    store_created: one.store_created,
-                })
-                .collect(),
+            resources: list.resources.into_iter().map(resource_row).collect(),
             edges: list
                 .edges
                 .into_iter()
@@ -1138,10 +1378,21 @@ impl Session {
         jsons: &[String],
         choices: &PushChoices,
     ) -> Result<PushReport, Failure> {
+        self.put_objects_with(dataspace, jsons, choices, &mut |_| {})
+    }
+
+    /// [`Session::put_objects`], telling `on_progress` what the push does as it goes.
+    pub fn put_objects_with(
+        &mut self,
+        dataspace: &str,
+        jsons: &[String],
+        choices: &PushChoices,
+        on_progress: &mut dyn FnMut(PushEvent),
+    ) -> Result<PushReport, Failure> {
         self.require_writing("put objects")?;
         choices.check()?;
         let store = stage(&self.registry, jsons)?;
-        self.push_store(&store, dataspace, choices)
+        self.push_store(&store, dataspace, choices, on_progress)
     }
 
     /// Send the EPC at `path` into a dataspace: `energyml_storage::EpcStore::open`
@@ -1155,11 +1406,23 @@ impl Session {
         dataspace: &str,
         choices: &PushChoices,
     ) -> Result<PushReport, Failure> {
+        self.push_epc_with(path, dataspace, choices, &mut |_| {})
+    }
+
+    /// [`Session::push_epc`], telling `on_progress` what the push does as it goes: the plan, each
+    /// island committed or split, and (with `reconnect`) each setback.
+    pub fn push_epc_with(
+        &mut self,
+        path: &str,
+        dataspace: &str,
+        choices: &PushChoices,
+        on_progress: &mut dyn FnMut(PushEvent),
+    ) -> Result<PushReport, Failure> {
         self.require_writing("push a package")?;
         choices.check()?;
         let store = EpcStore::open(path, self.registry.clone())
             .map_err(|why| Failure::local(format!("cannot open {path}: {why}")))?;
-        self.push_store(&store, dataspace, choices)
+        self.push_store(&store, dataspace, choices, on_progress)
     }
 
     /// `energyml_etp_store::push::push` with the options the command line's
@@ -1173,6 +1436,7 @@ impl Session {
         store: &EpcStore,
         dataspace: &str,
         choices: &PushChoices,
+        on_progress: &mut dyn FnMut(PushEvent),
     ) -> Result<PushReport, Failure> {
         let source: &(dyn EnergymlStorage + Sync) = store;
         let only = only_of(source, choices)?;
@@ -1187,7 +1451,9 @@ impl Session {
             ));
         }
         let report = if choices.reconnect == 0 {
-            blocking(push(self.remote()?, source, dataspace, &options, |_progress| {}))?
+            blocking(push(self.remote()?, source, dataspace, &options, |progress| {
+                on_progress(PushEvent::of(progress));
+            }))?
         } else {
             let retry = reconnecting(
                 choices.reconnect,
@@ -1205,7 +1471,10 @@ impl Session {
                 dataspace,
                 &options,
                 &retry,
-                |_event| {},
+                |event| match event {
+                    RunEvent::Progress(progress) => on_progress(PushEvent::of(progress)),
+                    RunEvent::Setback(setback) => on_progress(PushEvent::Setback(setback_note(&setback))),
+                },
             )?
         };
         Ok(PushReport::of(report))
@@ -1245,9 +1514,23 @@ impl Session {
         path: &str,
         region: Option<(Vec<u64>, Vec<u64>)>,
     ) -> Result<ArrayRead, Failure> {
+        self.read_array_with(uri, path, region, &mut |_| {})
+    }
+
+    /// [`Session::read_array`], telling `on_progress` where the reading is: the plan (how many
+    /// blocks), then each request answered.
+    pub fn read_array_with(
+        &mut self,
+        uri: &str,
+        path: &str,
+        region: Option<(Vec<u64>, Vec<u64>)>,
+        on_progress: &mut dyn FnMut(ArrayEvent),
+    ) -> Result<ArrayRead, Failure> {
         let id = identifiers(uri, &[path.to_string()]).remove(0);
         let mut answers = match region {
-            None => read_arrays(self.remote()?, &[id], DEFAULT_MESSAGE, |_| {})?,
+            None => read_arrays(self.remote()?, &[id], DEFAULT_MESSAGE, |progress| {
+                on_progress(ArrayEvent::of(progress));
+            })?,
             Some((starts, counts)) => {
                 if starts.len() != counts.len() {
                     return Err(Failure::bad_argument(
@@ -1258,7 +1541,7 @@ impl Session {
                     self.remote()?,
                     &[(id, Some(Block { starts, counts }))],
                     DEFAULT_MESSAGE,
-                    |_| {},
+                    |progress| on_progress(ArrayEvent::of(progress)),
                 )?
             }
         };
@@ -1696,6 +1979,14 @@ pub struct PushChoices {
     /// (OSDU's `ResumeSession`, an extension a server may not support;
     /// `--resume-session`). Off by default; needs `reconnect`.
     pub resume_session: bool,
+    /// What the caller knew of each object's `storeLastWrite` when it took it, by its URI **in the
+    /// destination dataspace** (`download_epc`'s `taken`): before anything is written the store is
+    /// asked what it wrote since, and an object it wrote after (or deleted) stops the push with
+    /// nothing written, unless [`PushChoices::overwrite`]. `None` checks nothing.
+    pub expected: Option<BTreeMap<String, i64>>,
+    /// Write over what changed on the store anyway; the conflicts are still named in the report.
+    /// Needs [`PushChoices::expected`], which is what says what changed.
+    pub overwrite: bool,
 }
 
 /// `split=` as a caller gives it: `None`, `"halve"` or `"single"`, the
@@ -1765,9 +2056,10 @@ impl PushChoices {
             } else {
                 Grouping::Together
             },
-            // A file knows no `storeLastWrite`: nothing to compare against.
-            expected: None,
-            overwrite: false,
+            // A file knows no `storeLastWrite`: nothing to compare against, unless the caller
+            // took the objects from a store and says when (`download_epc`'s `taken`).
+            expected: self.expected.as_ref(),
+            overwrite: self.overwrite,
             skip_present: self.skip_present,
             journal: self.journal.as_deref(),
             split: self.split,
@@ -1802,6 +2094,16 @@ impl PushChoices {
         if self.resume_session && self.reconnect == 0 {
             return Err(Failure::bad_argument(
                 "resume_session asks the server for the lost session when the push reconnects: give reconnect too",
+            ));
+        }
+        if self.expected.as_ref().is_some_and(BTreeMap::is_empty) {
+            return Err(Failure::bad_argument(
+                "expected names no object: leave it out to check nothing",
+            ));
+        }
+        if self.overwrite && self.expected.is_none() {
+            return Err(Failure::bad_argument(
+                "overwrite replaces what changed on the store since the objects were taken: give expected (download_epc's `taken`) to say what was taken",
             ));
         }
         Ok(())
@@ -2144,6 +2446,17 @@ pub fn put_arrays<K: Blocking>(
     items: Vec<ArrayToPut>,
     one_by_one: bool,
 ) -> Result<Outcomes<()>, Failure> {
+    put_arrays_with(client, uri, items, one_by_one, &mut |_| {})
+}
+
+/// [`put_arrays`], telling `on_progress` where the writing is (`ArrayProgress::Written`, one per block).
+pub fn put_arrays_with<K: Blocking>(
+    client: &mut K,
+    uri: &str,
+    items: Vec<ArrayToPut>,
+    one_by_one: bool,
+    on_progress: &mut dyn FnMut(ArrayEvent),
+) -> Result<Outcomes<()>, Failure> {
     if items.is_empty() {
         return Err(Failure::bad_argument("no array given"));
     }
@@ -2182,7 +2495,9 @@ pub fn put_arrays<K: Blocking>(
     } else {
         Grouping::Together
     };
-    let answers = write_arrays_with(client, &writes, DEFAULT_MESSAGE, grouping, |_| {})?;
+    let answers = write_arrays_with(client, &writes, DEFAULT_MESSAGE, grouping, |progress| {
+        on_progress(ArrayEvent::of(progress));
+    })?;
     for (path, answer) in paths.into_iter().zip(answers) {
         match answer {
             Ok(()) => out.done.push((path, ())),
@@ -2415,4 +2730,259 @@ pub fn stage(registry: &Arc<Registry>, jsons: &[String]) -> Result<EpcStore, Fai
             .map_err(|why| Failure::bad_argument(format!("object {rank} cannot be put: {why}")))?;
     }
     Ok(store)
+}
+
+// ===========================================================================
+// Wave 3, session: what was agreed, tokens, changes since, prefetch, progress
+// ===========================================================================
+
+/// Where a read or a write of arrays is: `retp_client::arrays::ArrayProgress`, as rows a Python
+/// callable is called with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArrayEvent {
+    /// The metadata came: this array will be read whole, or in `blocks`; `bytes` its size in the
+    /// store's accounting, when it has one.
+    Planned {
+        /// The array.
+        path: String,
+        /// Its blocks, 1 when whole.
+        blocks: usize,
+        /// Its size, when the store gives one.
+        bytes: Option<u64>,
+    },
+    /// One more request answered, of `total`.
+    Read {
+        /// Requests answered.
+        done: usize,
+        /// Requests to make.
+        total: usize,
+    },
+    /// One more block of this array written, `done` of `of`.
+    Written {
+        /// The array.
+        path: String,
+        /// Blocks written.
+        done: usize,
+        /// Blocks to write.
+        of: usize,
+    },
+}
+
+impl ArrayEvent {
+    /// The library's progress.
+    pub fn of(progress: ArrayProgress) -> Self {
+        match progress {
+            ArrayProgress::Planned { path, blocks, bytes } => ArrayEvent::Planned { path, blocks, bytes },
+            ArrayProgress::Read { done, total } => ArrayEvent::Read { done, total },
+            ArrayProgress::Written { path, done, of } => ArrayEvent::Written { path, done, of },
+        }
+    }
+
+    /// `planned`, `read` or `written`: the `event` key of what Python receives.
+    pub fn name(&self) -> &'static str {
+        match self {
+            ArrayEvent::Planned { .. } => "planned",
+            ArrayEvent::Read { .. } => "read",
+            ArrayEvent::Written { .. } => "written",
+        }
+    }
+}
+
+/// A resource deleted since a time, as listed (`GetDeletedResources`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeletedRow {
+    /// The URI it had.
+    pub uri: String,
+    /// `deletedTime`, microseconds since the epoch as the store sent it.
+    pub deleted_time: i64,
+    /// Its `customData`, each value as JSON text, as for a dataspace.
+    pub custom_data: Vec<(String, String)>,
+    /// The keys of `customData` whose value plain JSON does not carry, named rather than dropped.
+    pub notes: Vec<String>,
+}
+
+/// What changed in a dataspace since a time: `retp_client::notifications::Changes`, flattened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangesRow {
+    /// Written (inserted or updated) since then, by the store's clock.
+    pub written: Vec<ResourceRow>,
+    /// Deleted since then.
+    pub deleted: Vec<DeletedRow>,
+}
+
+/// The library's [`Changes`], flattened.
+pub fn changes_row(changes: Changes) -> ChangesRow {
+    ChangesRow {
+        written: changes.written.into_iter().map(resource_row).collect(),
+        deleted: changes
+            .deleted
+            .into_iter()
+            .map(|one| {
+                let values = data_values(&one.custom_data, "customData");
+                DeletedRow {
+                    uri: one.uri,
+                    deleted_time: one.deleted_time,
+                    custom_data: values.rows,
+                    notes: values.notes,
+                }
+            })
+            .collect(),
+    }
+}
+
+/// What changed in a dataspace (a path or a URI) since `since` (microseconds, the store's clock:
+/// the `store_last_write` of the last thing seen, or a subscription's watermark):
+/// `retp_client::notifications::changes_since`. The filter is strict: what was written **at**
+/// `since` is not returned. A negative time is refused by name.
+pub fn changes<K: Blocking>(
+    client: &mut K,
+    dataspace: &str,
+    since: i64,
+    types: &[String],
+) -> Result<ChangesRow, Failure> {
+    if since < 0 {
+        return Err(Failure::bad_argument(
+            "since is a time in microseconds since the epoch (a store_last_write): it cannot be negative",
+        ));
+    }
+    Ok(changes_row(changes_since(
+        client,
+        &dataspace_uri(dataspace),
+        since,
+        types,
+    )?))
+}
+
+/// What a prefetch brought (`Remote::prefetch`, the REST API's own request), flattened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrefetchRow {
+    /// Each object, asked or referenced by one that was, by URI, as Energistics JSON text.
+    pub objects: Vec<(String, String)>,
+    /// The metadata of every array those objects hold, by the URI of the object that holds it.
+    pub arrays: Vec<(String, ArrayInfo)>,
+    /// Each object asked that the server holds and gives no JSON for, by URI, as its XML text:
+    /// neither what it references nor its arrays came for it.
+    pub without_json: Vec<(String, String)>,
+    /// What was asked and is not held.
+    pub missing: Vec<String>,
+}
+
+/// The library's [`Prefetch`], flattened. A body that is not UTF-8 text is refused by name: it is
+/// not JSON, nor XML.
+pub fn prefetch_row(found: Prefetch) -> Result<PrefetchRow, Failure> {
+    let text = |uri: &str, bytes: Vec<u8>| {
+        String::from_utf8(bytes).map_err(|_| {
+            Failure::new(
+                Kind::AnswerRefused,
+                format!("the server's answer for {uri} is not UTF-8 text"),
+            )
+        })
+    };
+    let mut objects = Vec::new();
+    for (uri, bytes) in found.objects {
+        let body = text(&uri, bytes)?;
+        objects.push((uri, body));
+    }
+    let mut without_json = Vec::new();
+    for (uri, bytes) in found.without_json {
+        let body = text(&uri, bytes)?;
+        without_json.push((uri, body));
+    }
+    Ok(PrefetchRow {
+        objects,
+        arrays: found
+            .arrays
+            .into_iter()
+            .map(|(id, meta)| {
+                (
+                    id.uri,
+                    ArrayInfo {
+                        path: id.path_in_resource,
+                        dimensions: meta.dimensions,
+                        logical: meta.logical_array_type.as_str().to_string(),
+                        transport: meta.transport_array_type.as_str().to_string(),
+                        preferred_subarray_dimensions: meta.preferred_subarray_dimensions,
+                    },
+                )
+            })
+            .collect(),
+        without_json,
+        missing: found.missing,
+    })
+}
+
+/// How long the credentials a renewal was accepted with last, in seconds from `now`: `None` when
+/// the source did not say; 0 when they ended already.
+pub fn lasts_from(until: Option<SystemTime>, now: SystemTime) -> Option<f64> {
+    until.map(|end| end.duration_since(now).map_or(0.0, |left| left.as_secs_f64()))
+}
+
+impl Session {
+    /// [`put_arrays`] on this session, telling `on_progress` where the writing is.
+    pub fn put_arrays_with(
+        &mut self,
+        uri: &str,
+        items: Vec<ArrayToPut>,
+        one_by_one: bool,
+        on_progress: &mut dyn FnMut(ArrayEvent),
+    ) -> Result<Outcomes<()>, Failure> {
+        self.require_writing("put arrays")?;
+        put_arrays_with(self.remote()?, uri, items, one_by_one, on_progress)
+    }
+
+    /// What the session agreed (`Remote::negotiated`): the protocols and the role this client plays
+    /// in each, the data object types and formats, the largest message, the server's capabilities.
+    /// Over REST, what the client serves, with no session id.
+    pub fn negotiated(&mut self) -> Result<NegotiatedInfo, Failure> {
+        let rest = self.recipe.rest;
+        Ok(NegotiatedInfo::of(&self.remote()?.negotiated(), rest))
+    }
+
+    /// Renew the authorization from the token source this session was opened with
+    /// (`LiveSession::renew`): the source is asked for credentials, on this thread, and an
+    /// `Authorize` is sent; a refusal goes back to the source once. Gives, in seconds from now,
+    /// how long the accepted credentials last when the source said.
+    ///
+    /// **When** is the caller's: the library does not decide it. A session opened without a
+    /// source, or a REST one (the source is asked at every request), refuses by name.
+    pub fn renew(&mut self) -> Result<Option<f64>, Failure> {
+        if self.recipe.source.is_none() {
+            return Err(Failure::bad_argument(
+                "this session was opened without a token source: give a new token to reauthorize(token), or open the session with token_source=",
+            ));
+        }
+        if self.recipe.rest {
+            return Err(Failure::unsupported(
+                "over REST the token source is asked at every request: there is nothing to renew",
+            ));
+        }
+        match self.remote()? {
+            Remote::Live(live) => Ok(lasts_from(live.renew()?, SystemTime::now())),
+            _ => Err(Failure::unsupported("renewing needs an ETP WebSocket session")),
+        }
+    }
+
+    /// What changed in a dataspace since a time: [`changes`] on this session.
+    pub fn changes_since(
+        &mut self,
+        dataspace: &str,
+        since: i64,
+        types: &[String],
+    ) -> Result<ChangesRow, Failure> {
+        changes(self.remote()?, dataspace, since, types)
+    }
+
+    /// Objects, what they reference and their arrays' metadata, in one request: `Remote::prefetch`,
+    /// which the Reservoir DDMS REST API alone has. Any other session refuses by name.
+    pub fn prefetch(&mut self, uris: &[String], arrays: bool) -> Result<PrefetchRow, Failure> {
+        if uris.is_empty() {
+            return Err(Failure::bad_argument("no URI given"));
+        }
+        if !self.recipe.rest {
+            return Err(Failure::unsupported(
+                "a prefetch is the Reservoir DDMS REST API's own request: open the session with rest=True, or ask for the objects and their arrays one request at a time",
+            ));
+        }
+        prefetch_row(self.remote()?.prefetch(uris, arrays)?)
+    }
 }

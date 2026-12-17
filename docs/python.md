@@ -683,7 +683,7 @@ argument.
 | `OutcomeUnknown` | the connection fell while a request was out (a `ConnectionLost`) | check before retrying a write |
 | `NotSent` | not sent: the library would see the server refuse it | fix the request; the session is untouched |
 | `SessionBusy` | not sent: another thread is using the session (a `NotSent`) | one session per thread, or wait |
-| `ServerError` | the server answered with an error (`.code`, when it sent one) | depends on the code |
+| `ServerError` | the server answered with an error (`.code`, `.name`, `.description`; `None` when it sent none or the specification defines none) | depends on the code |
 | `TimedOut` | no answer in time | retry or give up |
 | `AnswerRefused` | the answer could not be taken | report it |
 | `LocalError` | an object or a package could not be read or written locally | fix the data |
@@ -777,6 +777,125 @@ For these three `Subscription.id` is `None` (channels, streaming) or the
 subscription's uuid (parts), and `Subscription.uri` is `None` for channels and
 streaming. A REST session sends nothing unasked: each raises `Unsupported`.
 
+## What the session agreed, and what a server announces
+
+```python
+info = session.negotiated
+info["server_application"], info["max_message"]
+for protocol in info["protocols"]:
+    print(protocol["protocol"], protocol["name"], protocol["role"], protocol["version"])
+
+server = retp.probe("wss://etp.example.org/", token=token)     # no session, one HTTP request
+server["application_name"], server["data_objects"]
+```
+
+`Session.negotiated` is what the handshake settled (`Remote::negotiated`): the protocols and the
+role **this client** plays in each, the data object types, formats and compression, the
+`max_message` (the smaller of the two ends'), the server's capabilities, what it sent that this
+build does not know (`ignored`) and what it said against the specification and was taken as meant
+(`deviations`). Over REST it is what the client serves, and `session_id` is `None`.
+
+`retp.probe(url, ...)` reads the capabilities document a server serves before any session
+(ETP v1.2 section 4.3.1) with the keywords of `connect` for the request (`token`, `headers`,
+`partition`, `insecure`, the logins). A failed request is `SessionRefused`, a body that is not the
+document `AnswerRefused`, a URL that is not an ETP WebSocket's `ValueError`.
+
+## Headers, error codes, conflicts, progress
+
+```python
+session = retp.connect(url, token=token, headers={"x-routing-key": "blue"})
+
+try:
+    session.get_object(uri)
+except retp.ServerError as error:
+    print(error.code, error.name, error.description)    # 11 ENOT_FOUND No such resource...
+```
+
+`headers=` are sent with the opening request (and every REST request). A header that is malformed
+or that the client sets itself is refused by name; the value of a sensitive one is never shown.
+`ServerError.code`, `.name` and `.description` are always there (`None` when the server sent no
+code, or one the specification does not define); an entry of an `errors` dictionary has the same
+`name` and `description` keys.
+
+```python
+known = {r["uri"]: r["store_last_write"] for r in session.resources("demo")["resources"]}
+report = session.put_objects("demo", objects, expected=known)   # refuses what changed since
+report["conflicts"]        # [{"uri", "taken", "store"}], "store" None if deleted since
+session.put_objects("demo", objects, expected=known, overwrite=True)   # send them anyway
+
+changes = session.changes_since("demo", last_seen)
+changes["written"], changes["deleted"]       # resources; {"uri", "deleted_time", ...}
+```
+
+`expected` maps a URI to the `store_last_write` the caller knew; an object the store changed
+since is a conflict, and a push with a conflict and no `overwrite=True` writes nothing.
+`overwrite` needs `expected`. `changes_since(dataspace, since, *, types=None)` is strictly after
+`since` (microseconds, the store's clock).
+
+```python
+def show(event):
+    print(event)          # {"event": "sent", "island": 0, "of": 3}
+
+session.push_epc("in.epc", "demo", progress=show)
+session.read_array(uri, "/values", progress=show)       # planned, read
+session.put_arrays(uri, arrays, progress=show)          # planned, written
+```
+
+A push tells `planned` (`islands`, `objects`), `sent` (`island`, `of`), `split` (`island`,
+`into`) and `setback` (`message`); an array tells `planned` (`path`, `blocks`, `bytes`), `read`
+(`done`, `total`) and `written` (`path`, `done`, `of`). The callable runs with the GIL held for the
+call; **one that raises is printed and not called again, and the operation goes on**.
+
+`Session.resources(..., active_status="active" | "inactive")` filters on the status, and every
+resource carries `alternate_uris`, `active_status`, `custom_data` and `notes`. Over REST,
+`Session.prefetch(uris, arrays=True)` brings objects, what they reference and their arrays'
+metadata in one request (`objects`, `arrays`, `without_json`, `missing`); any other session
+refuses by name.
+
+## Token sources and the session's own events
+
+```python
+def token_source(ask):
+    # ask is None when a token is wanted, "refused" after the server refused the last one
+    if ask == "refused":
+        invalidate_cache()
+    token, lifetime = fetch_token()
+    return token, lifetime            # or just the token; raise to give up
+
+session = retp.connect(url, token_source=token_source)
+
+with session.events() as events:     # "authorization_expiring", "reauthorized", "closed", ...
+    for event in events:
+        if event["event"] == "authorization_expiring":
+            session.renew()           # asks token_source, sends an Authorize
+```
+
+`token_source` replaces `token` and the other logins (giving both is refused). The library asks it
+when the session opens, at each REST request, and when `Session.renew()` is called; the callable
+runs on the thread that needs the token. `renew()` returns how long the accepted token lasts, in
+seconds, when the callable said. **When to renew is the caller's**: the library does not decide
+it. A session opened without a source refuses `renew()`; one that was reopened by a push's
+`reconnect` keeps its source.
+
+`Session.events(*, to=None)` delivers the session's own events as a subscription's arrivals are
+(`to` a path or a callable, or iterate); its `kind` is `"session"`. Nothing is sent to the server.
+A token that is wrong raises nothing here: it is not in any message, log or exception.
+
+## A server by name
+
+```python
+session = retp.connect(server="staging")                          # the command line's catalogue
+session = retp.connect(server="prod", writing=True, confirm="prod")
+```
+
+`server=` opens an entry of the catalogue `retp` the command line keeps (one file per server, the
+secrets by reference to an environment variable or a file; none is in the entry). The entry holds
+the URL and the login: `url`, `token`, `token_source` and the login keywords are refused with it.
+`rest=None` is the entry's transport. A server marked `protected` takes `writing=True` only when
+`confirm` is its own name (the command line asks at a terminal). A secret reaches the Rust client
+and nowhere else; a catalogue or a secret that cannot be read is a `LocalError`. An entry that names
+an offer file is `Unsupported`: that is the command line's.
+
 ## What is not there yet
 
 Each of these waits for the Rust library first; the crate's `DESIGN.md`
@@ -785,11 +904,9 @@ Each of these waits for the Rust library first; the crate's `DESIGN.md`
 - string arrays from numpy (the convention is to fix in Rust for both bridges);
 - the producer side of ChannelDataLoad (Rust has no `open_channels` yet).
 
-Listening to the session's own events (the server's warning that the token is
-expiring among them) is not bridged yet: `Session.subscribe` carries store
-notifications only, so a Python caller renews on its own clock
-(`session.reauthorize`). Nor is a credential source that the library calls
-when it renews: the Rust library has both (see [Library usage](client.md)).
+Two things of the Rust side are left out on purpose: the library's logging (`tracing`/`log`) is
+not forwarded to Python's `logging` (it would need a new direct dependency, which waits for the
+maintainers), and several threads on one session are still refused by name (`SessionBusy`).
 
 ## Migrating
 

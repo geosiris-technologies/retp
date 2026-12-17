@@ -441,3 +441,41 @@ it to a destination - nobody polls.
   and the other way round; the dependency allow-list test keeps it that way.
 - The subscriptions of the parts of a growing object are bound; the growing object's own requests
   (`parts_metadata`, `get_parts_by_range`, `put_parts` ...) are not yet.
+
+## 11. Wave 3: the session, tokens, servers by name
+
+What was added, and where each piece lives. Every one of them is a call of a Rust function that
+existed; no Rust was added.
+
+- **`describe.rs`** (plain Rust): the names of an error code (`EtpError::from_code`), `NegotiatedInfo`
+  (`Remote::negotiated`), `ServerInfo` and `probe` (`native::fetch_server_capabilities`). A value of
+  `customData` or of a capability that plain JSON cannot carry is *named* in `notes`, not dropped.
+- **`session.rs`, "Wave 3" section**: `headers=` (`ExtraHeaders::with` after the partition split,
+  so the library's own partition handling is kept), `expected=`/`overwrite=` (`push::Options`) and
+  the `conflicts` of the report, `PushEvent`/`ArrayEvent` (the libraries' `Progress` and
+  `ArrayProgress`, plus the setbacks of `push_resumable`), `changes_since`, `prefetch`, `negotiated`,
+  `renew`, `Resource`'s `alternate_uris`/`active_status`/`custom_data` and the `active_status` filter.
+- **`tokens.rs`**: `FnSource`, a `CredentialSource` over a closure. The Python callable is the closure
+  that `bindings.rs` builds (it attaches to the interpreter for the call). A token is checked by
+  `Credentials::bearer`, and its text is never in a message.
+- **`named.rs`**: `retp.connect(server=...)`: `open_default`, `Catalog::find`, `Entry::resolve`,
+  `Resolved::obtain_endpoint`, `confirm_write`. The `confirm=` keyword is the typed server name
+  (the command line's terminal confirmation), and an offer file is refused. `retp-catalog` is the one
+  new dependency (an internal crate; the allow-list test names it).
+- **`streams.rs`**: `Ending::Session` (`Filter::Session` route, removed on close); `kind == "session"`.
+- **Progress callbacks** run with the GIL attached for the call only; one that raises is printed
+  and not called again, and the operation goes on. Reading and writing arrays, and a push, tell.
+
+Left out, and why:
+
+- **Logging** (`log`/`tracing` to Python's `logging`, row 21 of the inventory): it needs a direct
+  dependency (`pyo3-log`, `log` or `tracing`), taken only 30 days after its release and with the
+  maintainers' word.
+- **A callback that receives the library's progress for `download`/`get_objects`**: Rust exposes
+  none for them.
+- **Concurrency on one session** (issue #33): `Remote` is `&mut self`; unchanged.
+- **`renew()` after a resumed session**: a session reopened with `ResumeSession` is opened with
+  the credentials the source gave then, and `renew()` on it asks the same source; the library's
+  `connect_with_source` renewal timer is not used (the caller decides when).
+- `NegotiatedInfo::of` is not tested on a fabricated `Negotiated` (it has no constructor short of a
+  handshake); `ServerInfo::of` and `data_values` are.

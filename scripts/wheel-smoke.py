@@ -289,6 +289,25 @@ check(err is not None and "at_once" in str(err), "at_once=0 is refused (ValueErr
 err = raised(lambda: retp.connect("wss://etp.example.org/", token="Bearer s3cret value"), ValueError)
 check(err is not None and "s3cret" not in str(err), "a bad token is refused without being echoed (ValueError)")
 
+# Wave 3: refusals made before any socket is opened.
+err = raised(lambda: retp.connect("wss://etp.example.org/", headers={"bad name": "v"}), ValueError)
+check(err is not None, "a malformed header name is refused (ValueError)")
+
+err = raised(lambda: retp.connect("wss://etp.example.org/", server="somewhere"), ValueError)
+check(err is not None and "server" in str(err), "a URL together with a server name is refused (ValueError)")
+
+err = raised(lambda: retp.connect(), ValueError)
+check(err is not None and "server" in str(err), "neither a URL nor a server name is refused (ValueError)")
+
+err = raised(lambda: retp.connect("wss://etp.example.org/", confirm="x"), ValueError)
+check(err is not None and "confirm" in str(err), "confirm without server is refused (ValueError)")
+
+err = raised(lambda: retp.connect("wss://etp.example.org/", token="t", token_source=lambda ask: "t"), ValueError)
+check(err is not None and "token source" in str(err), "a token and a token source together are refused (ValueError)")
+
+err = raised(lambda: retp.probe(REST_URL), ValueError)
+check(err is not None and "WebSocket" in str(err), "a probe of an HTTP URL is refused (ValueError)")
+
 # A REST session opens nothing; what it cannot do is refused by name.
 try:
     session = retp.connect(REST_URL, rest=True)

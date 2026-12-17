@@ -21,9 +21,12 @@
 //!
 //! Usage: `docs/python.md`.
 
+pub mod describe;
 pub mod lifecycle;
+pub mod named;
 pub mod session;
 pub mod streams;
+pub mod tokens;
 
 // **The binding itself sits behind the `python` feature, and the default is
 // off**: a workspace member that requires an interpreter requires it for every

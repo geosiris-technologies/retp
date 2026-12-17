@@ -31,7 +31,7 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use retp_client::growing::notification::PartSubscription;
 use retp_client::live::destination::as_json;
-use retp_client::live::{Destination, JsonLines, Queue};
+use retp_client::live::{Destination, Filter, JsonLines, Queue};
 use retp_client::native::random_uuid;
 use retp_client::notifications::{Watch, uuid_text};
 use retp_proto::connection::Event;
@@ -142,7 +142,7 @@ pub struct PySubscription {
     refused: Vec<(i64, Failure)>,
     /// The session it runs on, to end it.
     session: Py<PySession>,
-    /// `"notifications"`, `"channels"`, `"streaming"` or `"parts"`.
+    /// `"notifications"`, `"channels"`, `"streaming"`, `"parts"` or `"session"`.
     kind: &'static str,
     /// What ending it takes; `None` once ended.
     open: Mutex<Option<Ending>>,
@@ -209,7 +209,7 @@ impl PySubscription {
         self.uri.clone()
     }
 
-    /// `"notifications"`, `"channels"`, `"streaming"` or `"parts"`.
+    /// `"notifications"`, `"channels"`, `"streaming"`, `"parts"` or `"session"`.
     #[getter]
     fn kind(&self) -> &'static str {
         self.kind
@@ -227,11 +227,7 @@ impl PySubscription {
     fn refused<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
         let out = pyo3::types::PyDict::new(py);
         for (id, failure) in &self.refused {
-            let row = pyo3::types::PyDict::new(py);
-            row.set_item("kind", failure.kind.exception_name())?;
-            row.set_item("code", failure.code)?;
-            row.set_item("message", &failure.message)?;
-            out.set_item(id, row)?;
+            out.set_item(id, crate::bindings::failure_into_py(py, failure)?)?;
         }
         Ok(out)
     }
@@ -536,6 +532,34 @@ pub fn subscribe_parts(
         kind_ending: Ending::Parts(uuid, route),
         id: Some(uuid_text(&uuid)),
         uri: Some(uri.to_string()),
+        channels: Vec::new(),
+        refused: Vec::new(),
+    };
+    Ok(subscription(py, session, sink, opened))
+}
+
+/// The session's own events: the authorization running out (`authorization_expiring`), a renewal
+/// accepted (`reauthorized`) or refused (`authorization_refused`), a request that timed out
+/// (`timed_out`), a fault the server sent (`fault`), the session closed (`closed`, with its
+/// `reason`) - `Filter::Session`, delivered as a subscription's arrivals are: `{"received",
+/// "event", ...}`. Nothing is asked of the server: the route only listens, and ending it removes
+/// the route. The stream ends when the session does.
+pub fn session_events(
+    py: Python<'_>,
+    session: &Py<PySession>,
+    to: Option<&Bound<'_, PyAny>>,
+) -> PyResult<PySubscription> {
+    let sink = sink(to)?;
+    let guard = session.borrow(py);
+    let owner: &PySession = &guard;
+    let destination = Arc::clone(&sink.destination);
+    let route = py
+        .detach(|| owner.with_live("events", |live| live.route(Filter::Session, destination)))
+        .map_err(failed)?;
+    let opened = Opened {
+        kind_ending: Ending::Session(route),
+        id: None,
+        uri: None,
         channels: Vec::new(),
         refused: Vec::new(),
     };

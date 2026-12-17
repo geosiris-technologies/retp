@@ -9,7 +9,9 @@ use std::sync::Mutex;
 
 use retp_python::lifecycle::{Attempt, end_once};
 use retp_python::session::Kind;
-use retp_python::streams::{Ending, channels_from_json, channels_opened, end_unless_stale, unsubscribed_channels};
+use retp_python::streams::{
+    Ending, channels_from_json, channels_opened, end_unless_stale, unsubscribed_channels,
+};
 use retp_types::datatypes::{ErrorInfo, Uuid};
 
 fn channel(id: i64) -> String {
@@ -157,18 +159,26 @@ fn a_channels_ending_keeps_its_ids_until_it_was_attempted() {
 fn a_subscription_of_an_earlier_connection_is_ended_without_a_request() {
     let mut asked = false;
     let stale = Ending::Streaming(1u32);
-    end_unless_stale(&stale, |_| false, || {
-        asked = true;
-        Ok(())
-    })
+    end_unless_stale(
+        &stale,
+        |_| false,
+        || {
+            asked = true;
+            Ok(())
+        },
+    )
     .expect("counts as ended");
     assert!(!asked, "nothing is sent for a route this connection did not make");
 
     let own = Ending::Notifications(Uuid([1; 16]), 2u32);
-    end_unless_stale(&own, |route| route == 2, || {
-        asked = true;
-        Ok(())
-    })
+    end_unless_stale(
+        &own,
+        |route| route == 2,
+        || {
+            asked = true;
+            Ok(())
+        },
+    )
     .unwrap();
     assert!(asked);
     assert_eq!(*own.route(), 2);

@@ -444,7 +444,12 @@ impl Interruption {
 
     /// Raise the kept exception, if there is one.
     fn reraise(&self) -> PyResult<()> {
-        match self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
+        match self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
             Some(why) => Err(why),
             None => Ok(()),
         }

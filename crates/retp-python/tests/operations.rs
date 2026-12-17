@@ -20,8 +20,8 @@ use retp_proto::negotiate::{Offer, ProtocolOffer};
 use retp_proto::wire::{Body, Delivery, EtpError};
 use retp_python::session::{
     CustomValue, Kind, array_infos, channels, commit, create_dataspaces, dataspace_row, dataspaces_to_put,
-    delete_objects, open_transaction, pack_dataspace, ranges, ranges_from_json, read_objects, remove_dataspaces,
-    rollback, supported_types,
+    delete_objects, open_transaction, pack_dataspace, ranges, ranges_from_json, read_objects,
+    remove_dataspaces, rollback, supported_types,
 };
 use retp_types::datatypes::channel_data::{ChannelMetadataRecord, DataItem};
 use retp_types::datatypes::data_array_types::DataArrayMetadata;
@@ -626,7 +626,10 @@ fn array_types_are_named_as_the_etp_schema_names_them_and_as_the_store_stated_th
 fn supported_types_come_with_their_counts() {
     let (mut client, _) = session();
     let listing = supported_types(&mut client, "demo", "targets", true, false).expect("listed");
-    assert!(listing.ended_by.is_none(), "an answer that ended normally is the whole list");
+    assert!(
+        listing.ended_by.is_none(),
+        "an answer that ended normally is the whole list"
+    );
     let rows = listing.items;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].data_object_type, "resqml20.obj_LocalDepth3dCrs");

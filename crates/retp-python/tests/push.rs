@@ -386,5 +386,8 @@ fn the_push_format_is_a_word_and_the_old_json_flag_is_deprecated() {
     assert!(old.json && old.deprecated_json);
     let both = push_format(Some("json"), Some(true)).unwrap_err();
     assert_eq!(both.kind, Kind::BadArgument);
-    assert_eq!(push_format(Some("yaml"), None).unwrap_err().kind, Kind::BadArgument);
+    assert_eq!(
+        push_format(Some("yaml"), None).unwrap_err().kind,
+        Kind::BadArgument
+    );
 }

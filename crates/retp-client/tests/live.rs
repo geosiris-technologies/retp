@@ -493,7 +493,10 @@ fn a_route_of_another_live_session_is_refused_and_removes_none_of_ours() {
         let fresh = new.route(Filter::Subscription(SUBSCRIPTION), Arc::new(queue));
 
         assert!(old.owns(stale) && new.owns(fresh));
-        assert!(!new.owns(stale), "a route of the old session is not the new session's");
+        assert!(
+            !new.owns(stale),
+            "a route of the old session is not the new session's"
+        );
         assert_ne!(stale, fresh, "the same number in two sessions is two routes");
 
         let refused = new.unsubscribe_from(SUBSCRIPTION, stale);

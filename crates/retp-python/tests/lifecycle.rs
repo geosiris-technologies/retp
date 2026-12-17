@@ -3,7 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use retp_python::lifecycle::{Attempt, attempt_of, end_once, exit_outcome, live_of, lock_session, needs_live};
+use retp_python::lifecycle::{
+    Attempt, attempt_of, end_once, exit_outcome, live_of, lock_session, needs_live,
+};
 use retp_python::session::{Failure, Kind};
 
 #[test]

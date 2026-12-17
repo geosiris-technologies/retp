@@ -2759,7 +2759,10 @@ impl DownloadSummary {
             self.written, self.listed, self.already_there
         )];
         if !self.failed.is_empty() {
-            said.push(format!("{} object(s) the store answered with an error", self.failed.len()));
+            said.push(format!(
+                "{} object(s) the store answered with an error",
+                self.failed.len()
+            ));
         }
         if !self.unnamed.is_empty() {
             said.push(format!("{} listed URI(s) name no object", self.unnamed.len()));

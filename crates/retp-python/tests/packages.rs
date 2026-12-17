@@ -264,6 +264,9 @@ fn an_incomplete_download_says_why_in_words() {
         ..DownloadReport::default()
     };
     let words = DownloadSummary::of(report, Vec::new()).incomplete_words();
-    assert!(words.contains("2 of 4") && words.contains("1 object(s)"), "{words}");
+    assert!(
+        words.contains("2 of 4") && words.contains("1 object(s)"),
+        "{words}"
+    );
     assert!(words.contains("listing was cut short: too busy"), "{words}");
 }

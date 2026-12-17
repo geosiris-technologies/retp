@@ -31,8 +31,8 @@ use crate::named::{NamedCall, open_named};
 use crate::session::{
     ArrayEvent, ArrayInfos, ArrayRead, ArrayToPut, ChangesRow, ChannelRecords, ConnectOptions, CustomValue,
     DataspaceRow, DownloadSummary, Failure, IslandRow, Kind, Objects, Outcomes, PrefetchRow, PushChoices,
-    PushEvent, PushPlan, PushReport, PutValues, ResourceRow, Resources, Session, SupportedTypeRow,
-    PushFormat, parse_active_status, parse_split, pause_of, plan_epc, push_format,
+    PushEvent, PushFormat, PushPlan, PushReport, PutValues, ResourceRow, Resources, Session,
+    SupportedTypeRow, parse_active_status, parse_split, pause_of, plan_epc, push_format,
 };
 use crate::tokens::{Ask, FnSource, Given, lasts_of};
 use energyml_etp_store::push::{Cause, Diagnosis};

@@ -913,6 +913,12 @@ fn an_incomplete_write_says_why_in_words() {
     let report = write_parts(&mut client, GROWN, &mut source, &fast()).unwrap();
     assert!(!report.complete);
     let words = report.incomplete_words();
-    assert!(words.contains("stopped (failed)") && words.contains("the feed fell"), "{words}");
-    assert!(words.contains("1 sent") && words.contains("1 acknowledged"), "{words}");
+    assert!(
+        words.contains("stopped (failed)") && words.contains("the feed fell"),
+        "{words}"
+    );
+    assert!(
+        words.contains("1 sent") && words.contains("1 acknowledged"),
+        "{words}"
+    );
 }

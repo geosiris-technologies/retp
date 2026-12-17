@@ -182,7 +182,10 @@ fn a_read_only_session_refuses_to_write_by_name() {
 /// Break: take `refuse_url_credentials` out of `check_transport` - the URL is accepted.
 #[test]
 fn a_url_with_credentials_is_refused_and_the_message_does_not_repeat_them() {
-    for url in ["wss://someone:pa55word@etp.example.org/", "https://someone@etp.example.org/api"] {
+    for url in [
+        "wss://someone:pa55word@etp.example.org/",
+        "https://someone@etp.example.org/api",
+    ] {
         let mut given = options(url);
         given.rest = url.starts_with("https");
         let refusal = given.endpoint().expect_err("credentials in a URL");
@@ -200,8 +203,7 @@ fn a_url_with_credentials_is_refused_and_the_message_does_not_repeat_them() {
 #[test]
 fn a_probe_refuses_a_url_with_credentials_too() {
     let refusal = retp_python::describe::probe(options("ws://someone:pa55word@etp.example.org/"))
-        .err()
-        .expect("credentials in a URL");
+        .expect_err("credentials in a URL");
     assert_eq!(refusal.kind, Kind::BadArgument);
     assert!(!refusal.message.contains("pa55word"), "{}", refusal.message);
 }

@@ -48,7 +48,7 @@ The customer gives URIs of channel sets, logs or channels; the store answers wit
 ```text
 channel_metadata(uris) -> (records, errors)
 
-records: {uri: record dictionary}      errors: {uri: {"kind", "code", "message"}}
+records: {uri: record dictionary}      errors: {uri: {"kind", "code", "name", "description", "message"}}
 ```
 
 The same URI twice is refused before sending (`ValueError`), because it would be one

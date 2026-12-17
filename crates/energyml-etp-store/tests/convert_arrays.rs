@@ -321,3 +321,72 @@ fn a_sub_location_carries_the_block_and_keeps_the_address() {
     let whole = sub_location_of(&id, &[], &[]);
     assert_eq!(whole, location_of(&id));
 }
+
+// ---- the one door from typed values to the wire (`array_to_wire`) ----
+//
+// ETP 1.2 section 13.2.2.1 (the logical types and the transports each may
+// travel in) and section 13.2.2 (an array carries exactly the product of its
+// dimensions), written as rules over fabricated values.
+
+#[test]
+fn array_to_wire_picks_a_transport_the_specification_allows_for_each_element_type() {
+    use energyml_etp_store::convert::arrays::array_to_wire;
+    for values in every_element_type() {
+        let element = values.element_type().to_string();
+        let wire = array_to_wire(&data(values, vec![2, 3])).unwrap();
+        assert_eq!(wire.dimensions, vec![2, 3], "{element}");
+        assert!(
+            allowed_transports(wire.logical).contains(&wire.transport),
+            "{element}: {:?} may not travel as {:?}",
+            wire.logical,
+            wire.transport
+        );
+    }
+}
+
+#[test]
+fn array_to_wire_widens_without_changing_the_numbers() {
+    use energyml_etp_store::convert::arrays::array_to_wire;
+    use retp_client::arrays::ArrayValues as Wire;
+    let wire = array_to_wire(&data(ArrayValues::U32(vec![0, u32::MAX]), vec![2])).unwrap();
+    assert_eq!(wire.logical, AnyLogicalArrayType::ArrayOfUInt32Le);
+    assert_eq!(wire.values, Wire::Longs(vec![0, i64::from(u32::MAX)]));
+    let wire = array_to_wire(&data(ArrayValues::I16(vec![-1, 7]), vec![2])).unwrap();
+    assert_eq!(wire.logical, AnyLogicalArrayType::ArrayOfInt16Le);
+    assert_eq!(wire.values, Wire::Ints(vec![-1, 7]));
+}
+
+#[test]
+fn array_to_wire_refuses_values_that_do_not_fill_the_dimensions() {
+    use energyml_etp_store::convert::arrays::array_to_wire;
+    let short = array_to_wire(&data(ArrayValues::F64(vec![1.0; 5]), vec![2, 3])).unwrap_err();
+    assert!(short.contains("promise 6 values") && short.contains("holds 5"), "{short}");
+    let long = array_to_wire(&data(ArrayValues::F64(vec![1.0; 7]), vec![2, 3])).unwrap_err();
+    assert!(long.contains("holds 7"), "{long}");
+}
+
+#[test]
+fn array_to_wire_refuses_a_negative_dimension() {
+    use energyml_etp_store::convert::arrays::array_to_wire;
+    let why = array_to_wire(&data(ArrayValues::I32(vec![]), vec![-1, 0])).unwrap_err();
+    assert!(why.contains("negative dimension (-1)"), "{why}");
+}
+
+#[test]
+fn booleans_and_strings_have_their_logical_types_and_check_the_shape() {
+    use energyml_etp_store::convert::arrays::{array_to_wire, booleans_to_wire};
+    use retp_client::arrays::ArrayValues as Wire;
+    let flags = booleans_to_wire(&[2, 2], vec![true, false, false, true]).unwrap();
+    assert_eq!(flags.logical, AnyLogicalArrayType::ArrayOfBoolean);
+    assert_eq!(flags.transport, AnyArrayType::ArrayOfBoolean);
+    assert_eq!(flags.dimensions, vec![2, 2]);
+    assert!(allowed_transports(flags.logical).contains(&flags.transport));
+    assert_eq!(flags.values, Wire::Booleans(vec![true, false, false, true]));
+    let names = array_to_wire(&data(ArrayValues::Text(vec!["a".into(), "b".into()]), vec![2])).unwrap();
+    assert_eq!(names.logical, AnyLogicalArrayType::ArrayOfString);
+    assert_eq!(names.transport, AnyArrayType::ArrayOfString);
+    assert!(allowed_transports(names.logical).contains(&names.transport));
+    assert!(booleans_to_wire(&[3], vec![true]).unwrap_err().contains("promise 3 values"));
+    assert!(array_to_wire(&data(ArrayValues::Text(vec![]), vec![-2])).unwrap_err().contains("negative dimension"));
+    assert_eq!(names.values, Wire::Strings(vec!["a".into(), "b".into()]));
+}

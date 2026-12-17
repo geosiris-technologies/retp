@@ -11,8 +11,11 @@
 //! | [`ArrayLocation`] | `DataArrayIdentifier` | [`location_of`], [`sub_location_of`] | `discovery::identifier_of` |
 //! | [`ArrayData`] | `DataArray` | [`array_data_to_etp`] | [`array_data_from_etp`] |
 //!
-//! **The values have one conversion.** [`array_data_to_etp`] is `push::to_wire`
-//! (the one the client side writes with) plus the packing of its result into
+//! **The values have one conversion.** [`array_to_wire`] is the public door
+//! from typed values to the wire `Array` a client writes (with
+//! [`booleans_to_wire`] for the one kind storage does
+//! not hold); `push`, the writer and the bindings all go through it.
+//! [`array_data_to_etp`] is that door plus the packing of its result into
 //! the `AnyArray` union; [`array_data_from_etp`] is `values_of` (the one the
 //! client side reads with). Neither direction re-spells how a number is widened
 //! or reinterpreted.
@@ -33,8 +36,137 @@ use energyml_storage::array::ArrayValues;
 
 use crate::discovery::store_time;
 use crate::element_type;
-use crate::push::to_wire;
 
+/// An array as storage holds it, as the wire carries it: the logical type
+/// says what the numbers are, the transport is one §13.2.2.1 allows for it,
+/// and the values are widened into it where the wire has no narrower box.
+///
+/// The one conversion, unchecked on the shape: [`array_to_wire`] is the public
+/// door that adds the checks; `push`, the writer and the block writer call this
+/// one where they have already compared the shape with the values.
+pub(crate) fn to_wire(data: &ArrayData) -> Result<Array, String> {
+    use AnyArrayType as T;
+    use AnyLogicalArrayType as L;
+    let dimensions: Vec<u64> = data
+        .metadata
+        .dimensions
+        .iter()
+        .map(|d| (*d).max(0) as u64)
+        .collect();
+    let (values, logical, transport) = match &data.values {
+        ArrayValues::F64(v) => (Wire::Doubles(v.clone()), L::ArrayOfDouble64Le, T::ArrayOfDouble),
+        ArrayValues::F32(v) => (Wire::Floats(v.clone()), L::ArrayOfFloat32Le, T::ArrayOfFloat),
+        ArrayValues::I64(v) => (Wire::Longs(v.clone()), L::ArrayOfInt64Le, T::ArrayOfLong),
+        ArrayValues::I32(v) => (Wire::Ints(v.clone()), L::ArrayOfInt32Le, T::ArrayOfInt),
+        ArrayValues::I16(v) => (
+            Wire::Ints(v.iter().map(|x| i32::from(*x)).collect()),
+            L::ArrayOfInt16Le,
+            T::ArrayOfInt,
+        ),
+        ArrayValues::I8(v) => (
+            Wire::Ints(v.iter().map(|x| i32::from(*x)).collect()),
+            L::ArrayOfInt8,
+            T::ArrayOfInt,
+        ),
+        ArrayValues::U8(v) => (
+            Wire::Ints(v.iter().map(|x| i32::from(*x)).collect()),
+            L::ArrayOfUInt8,
+            T::ArrayOfInt,
+        ),
+        ArrayValues::U16(v) => (
+            Wire::Ints(v.iter().map(|x| i32::from(*x)).collect()),
+            L::ArrayOfUInt16Le,
+            T::ArrayOfInt,
+        ),
+        ArrayValues::U32(v) => (
+            Wire::Longs(v.iter().map(|x| i64::from(*x)).collect()),
+            L::ArrayOfUInt32Le,
+            T::ArrayOfLong,
+        ),
+        // Bit for bit: the reader undoes it with `as u64`.
+        ArrayValues::U64(v) => (
+            Wire::Longs(v.iter().map(|x| *x as i64).collect()),
+            L::ArrayOfUInt64Le,
+            T::ArrayOfLong,
+        ),
+        other => {
+            return Err(format!(
+                "this build does not send {} arrays",
+                other.element_type()
+            ));
+        }
+    };
+    Ok(Array {
+        dimensions,
+        logical,
+        transport,
+        values,
+        blocks: 0,
+    })
+}
+
+/// Typed values, as a client writes them to a server: the one public door from
+/// numbers (the shapes a numpy array comes as: `f64`, `f32`, `i64`, `i32`,
+/// `i16`, `i8`, `u64`, `u32`, `u16`, `u8`) and strings ([`ArrayValues::Text`])
+/// to the wire [`Array`] that `retp_client::arrays::write_arrays` sends.
+/// `push`, the writer and the bindings all go through it; nobody re-spells how
+/// a number is widened.
+///
+/// The logical type is the element type's little-endian one, the transport one
+/// ETP 1.2 §13.2.2.1 allows for it (an `int16` travels as `arrayOfInt`, a
+/// `uint32` as `arrayOfLong`, a `uint64` bit for bit as `arrayOfLong`, strings
+/// as `arrayOfString`). Refused by name, never guessed: a negative dimension
+/// (the dimensions are the metadata's, `i64` as storage holds them) and values
+/// that do not fill the dimensions (§13.2.2: an array carries exactly the
+/// product of its dimensions).
+///
+/// Storage has no boolean element type (`U8` holds them, as bytes);
+/// [`booleans_to_wire`] sends `arrayOfBoolean`.
+pub fn array_to_wire(data: &ArrayData) -> Result<Array, String> {
+    check_shape(&data.metadata.dimensions, data.values.len())?;
+    if let ArrayValues::Text(strings) = &data.values {
+        return Ok(Array {
+            dimensions: data.metadata.dimensions.iter().map(|d| *d as u64).collect(),
+            logical: AnyLogicalArrayType::ArrayOfString,
+            transport: AnyArrayType::ArrayOfString,
+            values: Wire::Strings(strings.clone()),
+            blocks: 0,
+        });
+    }
+    to_wire(data)
+}
+
+/// Booleans as the wire carries them: `arrayOfBoolean`, transported as
+/// `arrayOfBoolean` (§13.2.2.1). Same shape checks as [`array_to_wire`].
+pub fn booleans_to_wire(dimensions: &[i64], values: Vec<bool>) -> Result<Array, String> {
+    check_shape(dimensions, values.len())?;
+    Ok(Array {
+        dimensions: dimensions.iter().map(|d| *d as u64).collect(),
+        logical: AnyLogicalArrayType::ArrayOfBoolean,
+        transport: AnyArrayType::ArrayOfBoolean,
+        values: Wire::Booleans(values),
+        blocks: 0,
+    })
+}
+
+/// No negative dimension, and as many values as the dimensions promise.
+fn check_shape(dimensions: &[i64], held: usize) -> Result<(), String> {
+    if let Some(bad) = dimensions.iter().find(|d| **d < 0) {
+        return Err(format!("a negative dimension ({bad}) cannot be sent"));
+    }
+    let mut promised: u64 = 1;
+    for d in dimensions {
+        promised = promised
+            .checked_mul(*d as u64)
+            .ok_or_else(|| format!("the dimensions {dimensions:?} overflow the count of values"))?;
+    }
+    if promised != held as u64 {
+        return Err(format!(
+            "the dimensions {dimensions:?} promise {promised} values and the array holds {held}"
+        ));
+    }
+    Ok(())
+}
 /// Every logical type ETP 1.2 names (13.2.2.1), in the schema's order.
 pub const LOGICAL_TYPES: [AnyLogicalArrayType; 21] = [
     AnyLogicalArrayType::ArrayOfBoolean,
@@ -111,7 +243,7 @@ pub fn logical_type_of(meta: &ArrayMetadata) -> Result<AnyLogicalArrayType, Stri
 }
 
 /// The transport a logical type travels in when this crate writes it: the one
-/// `push::to_wire` picks for the numbers it sends, else the first one 13.2.2.1
+/// `to_wire` picks for the numbers it sends, else the first one 13.2.2.1
 /// allows. `arrayOfCustom` has none (the specification leaves it open), and is
 /// refused.
 fn transport_for(logical: AnyLogicalArrayType) -> Result<AnyArrayType, String> {
@@ -217,7 +349,7 @@ fn wire_of(item: &AnyArrayItem) -> (Wire, AnyArrayType) {
 /// `GetDataArrays` (13.2.2) or `GetDataSubarrays`: the dimensions, and the
 /// values packed in the `AnyArray` union.
 ///
-/// The values and their transport come from `push::to_wire` (the type is the
+/// The values and their transport come from `to_wire` (the type is the
 /// storage element type's little-endian logical type, the transport the one
 /// [`array_metadata_to_etp`] announces for it). Refused by name: an element
 /// type this build does not send, a negative dimension, and values that do not
@@ -227,18 +359,7 @@ fn wire_of(item: &AnyArrayItem) -> (Wire, AnyArrayType) {
 /// The logical type is not in a `DataArray`; it travels in the metadata, or is
 /// asked by the reader. The inverse is [`array_data_from_etp`].
 pub fn array_data_to_etp(data: &ArrayData) -> Result<DataArray, String> {
-    if let Some(bad) = data.metadata.dimensions.iter().find(|d| **d < 0) {
-        return Err(format!("a negative dimension ({bad}) cannot be sent"));
-    }
-    let wire = to_wire(data)?;
-    let expected: u64 = wire.dimensions.iter().product();
-    let held = data.values.len() as u64;
-    if expected != held {
-        return Err(format!(
-            "the dimensions {:?} promise {expected} values and the array holds {held}",
-            data.metadata.dimensions
-        ));
-    }
+    let wire = array_to_wire(data)?;
     let dimensions = wire
         .dimensions
         .iter()

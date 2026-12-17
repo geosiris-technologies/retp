@@ -137,11 +137,11 @@ use std::time::Duration;
 use energyml_core::identifiers::EtpUri;
 use energyml_core::registry::{DynObject, to_part};
 use energyml_core::xml::XmlWriteOptions;
-use energyml_storage::array::{ArrayData, ArrayLocation, ArrayValues};
+use energyml_storage::array::ArrayLocation;
 use energyml_storage::graph::Graph;
 use energyml_storage::resource::ObjectSummary;
 use energyml_storage::storage::EnergymlStorage;
-use retp_client::arrays::{Array, ArrayFailure, ArrayValues as Wire, Grouping};
+use retp_client::arrays::{ArrayFailure, Grouping};
 use retp_client::asynchronous::{
     array_metadata, commit_transaction, deleted_since, list_resources, put_data_objects,
     rollback_transaction, start_transaction, write_arrays_with, written_since,
@@ -153,8 +153,8 @@ use retp_client::{Blocking, Caller, ClientError, Ended, Opened, ResourceQuery, d
 use retp_proto::wire::EtpError;
 use retp_types::datatypes::data_array_types::DataArrayIdentifier;
 use retp_types::datatypes::object::{DataObject, Resource};
-use retp_types::datatypes::{AnyArrayType, AnyLogicalArrayType};
 
+use crate::convert::arrays::array_to_wire;
 use crate::{DEFAULT_MESSAGE, qualified_type_of};
 
 /// What a push is told: how much per island, in which form, and whether
@@ -2897,7 +2897,7 @@ async fn send_island<K: Caller>(
                 .read_array(location)
                 .await
                 .map_err(|why| mine(format!("the array could not be read from the source: {why}")))?;
-            writes.push((id.clone(), to_wire(&data).map_err(mine)?));
+            writes.push((id.clone(), array_to_wire(&data).map_err(mine)?));
         }
     }
     if writes.is_empty() {
@@ -2966,71 +2966,6 @@ fn owner_of(
         found.qualified_type,
         found.uuid.to_ascii_lowercase()
     ))
-}
-
-/// An array as storage holds it, as the wire carries it: the logical type
-/// says what the numbers are, the transport is one §13.2.2.1 allows for it,
-/// and the values are widened into it where the wire has no narrower box.
-/// The one conversion: `push` and the writer (`writer.rs`) both call it.
-pub(crate) fn to_wire(data: &ArrayData) -> Result<Array, String> {
-    use AnyArrayType as T;
-    use AnyLogicalArrayType as L;
-    let dimensions: Vec<u64> = data
-        .metadata
-        .dimensions
-        .iter()
-        .map(|d| (*d).max(0) as u64)
-        .collect();
-    let (values, logical, transport) = match &data.values {
-        ArrayValues::F64(v) => (Wire::Doubles(v.clone()), L::ArrayOfDouble64Le, T::ArrayOfDouble),
-        ArrayValues::F32(v) => (Wire::Floats(v.clone()), L::ArrayOfFloat32Le, T::ArrayOfFloat),
-        ArrayValues::I64(v) => (Wire::Longs(v.clone()), L::ArrayOfInt64Le, T::ArrayOfLong),
-        ArrayValues::I32(v) => (Wire::Ints(v.clone()), L::ArrayOfInt32Le, T::ArrayOfInt),
-        ArrayValues::I16(v) => (
-            Wire::Ints(v.iter().map(|x| i32::from(*x)).collect()),
-            L::ArrayOfInt16Le,
-            T::ArrayOfInt,
-        ),
-        ArrayValues::I8(v) => (
-            Wire::Ints(v.iter().map(|x| i32::from(*x)).collect()),
-            L::ArrayOfInt8,
-            T::ArrayOfInt,
-        ),
-        ArrayValues::U8(v) => (
-            Wire::Ints(v.iter().map(|x| i32::from(*x)).collect()),
-            L::ArrayOfUInt8,
-            T::ArrayOfInt,
-        ),
-        ArrayValues::U16(v) => (
-            Wire::Ints(v.iter().map(|x| i32::from(*x)).collect()),
-            L::ArrayOfUInt16Le,
-            T::ArrayOfInt,
-        ),
-        ArrayValues::U32(v) => (
-            Wire::Longs(v.iter().map(|x| i64::from(*x)).collect()),
-            L::ArrayOfUInt32Le,
-            T::ArrayOfLong,
-        ),
-        // Bit for bit: the reader undoes it with `as u64`.
-        ArrayValues::U64(v) => (
-            Wire::Longs(v.iter().map(|x| *x as i64).collect()),
-            L::ArrayOfUInt64Le,
-            T::ArrayOfLong,
-        ),
-        other => {
-            return Err(format!(
-                "this build does not send {} arrays",
-                other.element_type()
-            ));
-        }
-    };
-    Ok(Array {
-        dimensions,
-        logical,
-        transport,
-        values,
-        blocks: 0,
-    })
 }
 
 /// Bytes per element, from the name storage gives a type. An unknown name
@@ -3356,6 +3291,7 @@ mod tests {
     /// §13.2.2.1 allows for its logical type, and decodes back to itself.
     #[test]
     fn every_element_type_travels_as_its_logical_type_allows() {
+        use energyml_storage::array::{ArrayData, ArrayValues};
         use retp_client::arrays::allowed_transports;
         let cases: Vec<ArrayValues> = vec![
             ArrayValues::F64(vec![1.5]),
@@ -3375,7 +3311,7 @@ mod tests {
                 metadata: energyml_storage::array::ArrayMetadata::new(vec![1], element_type.to_string()),
                 values: values.clone(),
             };
-            let wire = to_wire(&data).unwrap();
+            let wire = array_to_wire(&data).unwrap();
             assert!(
                 allowed_transports(wire.logical).contains(&wire.transport),
                 "{element_type}: {:?} as {:?}",

@@ -60,7 +60,7 @@ use retp_types::datatypes::data_array_types::DataArrayIdentifier;
 use retp_types::datatypes::object::{DataObject, Dataspace as EtpDataspace, PutResponse, Resource};
 
 use super::{DEFAULT_MESSAGE, EtpStore, KIND, qualified_type_of, refused, remote};
-use crate::push::to_wire;
+use crate::convert::arrays::to_wire;
 
 /// Positions of `keys` grouped in rounds so that no round holds a key twice,
 /// and a key's later occurrences go in later rounds, in order. Plural ETP

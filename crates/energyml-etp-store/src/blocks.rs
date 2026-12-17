@@ -53,8 +53,8 @@ use retp_client::{Clock, Transport};
 use retp_types::datatypes::AnyLogicalArrayType;
 use retp_types::datatypes::data_array_types::DataArrayIdentifier;
 
-use crate::discovery::logical_symbol;
 use crate::convert::arrays::to_wire;
+use crate::discovery::logical_symbol;
 use crate::{DEFAULT_MESSAGE, EtpStore, element_type, remote};
 
 /// Every logical array type, to find one by the word ETP spells it with

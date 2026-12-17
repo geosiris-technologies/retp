@@ -53,7 +53,11 @@ fn an_ending_that_was_made_closes_even_when_the_answer_is_a_refusal() {
     let cell = Mutex::new(Some(1u8));
     let outcome: Result<(), &str> = end_once(&cell, |_| Attempt::Made(Err("the server said no")));
     assert_eq!(outcome, Err("the server said no"));
-    assert_eq!(*cell.lock().unwrap(), None, "the route is gone whatever the server answered");
+    assert_eq!(
+        *cell.lock().unwrap(),
+        None,
+        "the route is gone whatever the server answered"
+    );
 }
 
 #[test]
@@ -87,6 +91,12 @@ fn a_failed_close_does_not_replace_the_exception_the_block_is_leaving_on() {
 fn the_refusal_on_a_session_that_is_not_live_names_the_caller() {
     let failure = needs_live("ending a subscription");
     assert_eq!(failure.kind, Kind::Unsupported);
-    assert!(failure.message.starts_with("ending a subscription needs an ETP WebSocket session"), "{}", failure.message);
+    assert!(
+        failure
+            .message
+            .starts_with("ending a subscription needs an ETP WebSocket session"),
+        "{}",
+        failure.message
+    );
     assert!(needs_live("subscribe").message.starts_with("subscribe needs"));
 }

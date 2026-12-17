@@ -26,7 +26,9 @@ use retp_types::datatypes::channel_data::ChannelSubscribeInfo;
 
 use super::{Destination, Filter, LiveSession, RouteId};
 use crate::ClientError;
-use crate::channels::asynchronous::{start_streaming, stop_streaming, subscribe_channels, unsubscribe_channels};
+use crate::channels::asynchronous::{
+    start_streaming, stop_streaming, subscribe_channels, unsubscribe_channels,
+};
 use crate::channels::{CHANNEL_STREAMING, CHANNEL_SUBSCRIBE};
 
 /// What [`LiveSession::subscribe_channels_to`] came to.

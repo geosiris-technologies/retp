@@ -103,7 +103,10 @@ fn a_failing_array_stops_the_save_and_names_itself() {
     })
     .unwrap_err();
     assert!(why.contains("/second") && why.contains("disk full"), "{why}");
-    assert!(target.is_file(), "the archive is written first, so that it names what is missing");
+    assert!(
+        target.is_file(),
+        "the archive is written first, so that it names what is missing"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

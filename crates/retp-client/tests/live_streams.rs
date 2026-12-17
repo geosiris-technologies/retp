@@ -34,7 +34,9 @@ use retp_proto::probe;
 use retp_proto::wire::{Body, Delivery, EtpError, Outgoing};
 use retp_types::datatypes::channel_data::{ChannelSubscribeInfo, DataItem};
 use retp_types::datatypes::object::{ObjectChangeKind, ObjectPart};
-use retp_types::datatypes::{DataValue, DataValueItem, IndexValue, IndexValueItem, SupportedDataObject, Uuid};
+use retp_types::datatypes::{
+    DataValue, DataValueItem, IndexValue, IndexValueItem, SupportedDataObject, Uuid,
+};
 use retp_types::dispatch::Message;
 use retp_types::protocol::channel_subscribe::SubscribeChannelsResponse;
 use retp_types::protocol::channel_subscribe::SubscriptionsStopped;
@@ -132,11 +134,16 @@ impl Handler for ChannelStore {
                 let mut success = std::collections::BTreeMap::new();
                 for (key, info) in &request.channels {
                     if info.channel_id >= REFUSED_FROM {
-                        let incident = EtpError::ENOT_FOUND.with_detail(format!("no channel {}", info.channel_id));
-                        reply.failed(key.clone(), &incident).map_err(|e| Declined(format!("{e:?}")))?;
+                        let incident =
+                            EtpError::ENOT_FOUND.with_detail(format!("no channel {}", info.channel_id));
+                        reply
+                            .failed(key.clone(), &incident)
+                            .map_err(|e| Declined(format!("{e:?}")))?;
                     } else {
                         locked(&self.state).channels.push(info.channel_id);
-                        reply.answered(key.clone()).map_err(|e| Declined(format!("{e:?}")))?;
+                        reply
+                            .answered(key.clone())
+                            .map_err(|e| Declined(format!("{e:?}")))?;
                         success.insert(key.clone(), String::new());
                     }
                 }
@@ -220,9 +227,13 @@ impl Handler for PartStore {
                         .push((info.request_uuid, info.context.uri.clone()));
                     if info.context.uri == REFUSED_OBJECT {
                         let incident = EtpError::ENOT_FOUND.with_detail(info.context.uri.clone());
-                        reply.failed(key.clone(), &incident).map_err(|e| Declined(format!("{e:?}")))?;
+                        reply
+                            .failed(key.clone(), &incident)
+                            .map_err(|e| Declined(format!("{e:?}")))?;
                     } else {
-                        reply.answered(key.clone()).map_err(|e| Declined(format!("{e:?}")))?;
+                        reply
+                            .answered(key.clone())
+                            .map_err(|e| Declined(format!("{e:?}")))?;
                         success.insert(key.clone(), String::new());
                     }
                 }
@@ -397,9 +408,7 @@ fn serve(stream: TcpStream, state: Shared, send_after: Duration) {
         if stream_due.is_some_and(|at| Instant::now() >= at) {
             stream_due = None;
             stream_sent = true;
-            let data = retp_types::protocol::channel_streaming::ChannelData {
-                data: vec![item(55)],
-            };
+            let data = retp_types::protocol::channel_streaming::ChannelData { data: vec![item(55)] };
             match connection.wire().notify(&data) {
                 Ok(out) => {
                     if !send(&mut socket, vec![out]) {
@@ -503,7 +512,10 @@ fn channel_values_the_store_sends_unasked_reach_a_queue_with_nothing_polling() {
         let subscribed = session
             .subscribe_channels_to(&[subscribe_to(7), subscribe_to(8)], Arc::new(queue))
             .expect("the session answers");
-        assert!(subscribed.route.is_some(), "channels were accepted: {subscribed:?}");
+        assert!(
+            subscribed.route.is_some(),
+            "channels were accepted: {subscribed:?}"
+        );
         assert_eq!(subscribed.outcomes.len(), 2);
         assert!(subscribed.outcomes.iter().all(Result::is_ok), "{subscribed:?}");
         // From here the test calls nothing on the session.
@@ -532,7 +544,9 @@ fn a_refused_channel_is_reported_and_a_subscription_all_refused_leaves_no_route(
         assert!(mixed.route.is_some(), "one channel was accepted");
         assert!(mixed.outcomes[0].is_ok(), "{mixed:?}");
         assert!(mixed.outcomes[1].is_err(), "{mixed:?}");
-        let event = arrivals.recv_timeout(ARRIVAL).expect("the accepted channel's value arrives");
+        let event = arrivals
+            .recv_timeout(ARRIVAL)
+            .expect("the accepted channel's value arrives");
         assert_eq!(data_ids(event), vec![7], "only the accepted channel is sent");
         session.unroute(mixed.route.expect("a route"));
 
@@ -569,14 +583,24 @@ fn unsubscribe_channels_from_ends_the_subscription_and_its_route() {
             .unsubscribe_channels_from(&[7], route)
             .expect("the session answers");
         assert_eq!(outcomes.len(), 1);
-        assert!(outcomes[0].is_ok(), "the store ends the subscription: {outcomes:?}");
-        assert!(locked(&server.state).channels.is_empty(), "the store let the channel go");
+        assert!(
+            outcomes[0].is_ok(),
+            "the store ends the subscription: {outcomes:?}"
+        );
+        assert!(
+            locked(&server.state).channels.is_empty(),
+            "the store let the channel go"
+        );
         match arrivals.recv_timeout(ARRIVAL) {
             Err(RecvTimeoutError::Disconnected) => {}
             other => panic!("the queue should be disconnected and empty: {other:?}"),
         }
         assert_eq!(session.dropped(), 0);
-        assert_eq!(dataspaces(&session), vec![DATASPACE.to_string()], "the session goes on");
+        assert_eq!(
+            dataspaces(&session),
+            vec![DATASPACE.to_string()],
+            "the session goes on"
+        );
         session.close("done").expect("the session closes");
     });
 }
@@ -627,7 +651,9 @@ fn a_request_still_gets_its_answer_while_a_stream_is_routed() {
             .start_streaming_to(Arc::new(queue))
             .expect("StartStreaming is sent");
         assert_eq!(dataspaces(&session).len(), 1, "answered before the value");
-        arrivals.recv_timeout(ARRIVAL).expect("the streamed value arrives");
+        arrivals
+            .recv_timeout(ARRIVAL)
+            .expect("the streamed value arrives");
         assert_eq!(dataspaces(&session).len(), 1, "answered after the value");
         session.stop_streaming_from(route).expect("StopStreaming is sent");
         session.close("done").expect("the session closes");
@@ -701,7 +727,10 @@ fn a_refused_part_subscription_leaves_no_route() {
         let session = open(&server);
         let (queue, arrivals) = Queue::bounded(16);
         let refused = session
-            .subscribe_parts_to(&PartSubscription::of(REFUSED_OBJECT, Uuid([0xC3; 16])), Arc::new(queue))
+            .subscribe_parts_to(
+                &PartSubscription::of(REFUSED_OBJECT, Uuid([0xC3; 16])),
+                Arc::new(queue),
+            )
             .expect("the session answers");
         let _refusal = refused.expect_err("the store refuses this object");
         // The queue was dropped with the route.
@@ -746,7 +775,11 @@ fn unsubscribe_parts_from_ends_the_subscription_and_its_route() {
             other => panic!("the queue should be disconnected and empty: {other:?}"),
         }
         assert_eq!(session.dropped(), 0);
-        assert_eq!(dataspaces(&session), vec![DATASPACE.to_string()], "the session goes on");
+        assert_eq!(
+            dataspaces(&session),
+            vec![DATASPACE.to_string()],
+            "the session goes on"
+        );
         session.close("done").expect("the session closes");
     });
 }

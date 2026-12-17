@@ -360,7 +360,10 @@ fn array_to_wire_widens_without_changing_the_numbers() {
 fn array_to_wire_refuses_values_that_do_not_fill_the_dimensions() {
     use energyml_etp_store::convert::arrays::array_to_wire;
     let short = array_to_wire(&data(ArrayValues::F64(vec![1.0; 5]), vec![2, 3])).unwrap_err();
-    assert!(short.contains("promise 6 values") && short.contains("holds 5"), "{short}");
+    assert!(
+        short.contains("promise 6 values") && short.contains("holds 5"),
+        "{short}"
+    );
     let long = array_to_wire(&data(ArrayValues::F64(vec![1.0; 7]), vec![2, 3])).unwrap_err();
     assert!(long.contains("holds 7"), "{long}");
 }
@@ -386,7 +389,15 @@ fn booleans_and_strings_have_their_logical_types_and_check_the_shape() {
     assert_eq!(names.logical, AnyLogicalArrayType::ArrayOfString);
     assert_eq!(names.transport, AnyArrayType::ArrayOfString);
     assert!(allowed_transports(names.logical).contains(&names.transport));
-    assert!(booleans_to_wire(&[3], vec![true]).unwrap_err().contains("promise 3 values"));
-    assert!(array_to_wire(&data(ArrayValues::Text(vec![]), vec![-2])).unwrap_err().contains("negative dimension"));
+    assert!(
+        booleans_to_wire(&[3], vec![true])
+            .unwrap_err()
+            .contains("promise 3 values")
+    );
+    assert!(
+        array_to_wire(&data(ArrayValues::Text(vec![]), vec![-2]))
+            .unwrap_err()
+            .contains("negative dimension")
+    );
     assert_eq!(names.values, Wire::Strings(vec!["a".into(), "b".into()]));
 }

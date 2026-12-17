@@ -16,7 +16,9 @@ use std::path::{Path, PathBuf};
 use energyml_core::identifiers::EtpUri;
 use energyml_core::identity;
 use energyml_core::registry::{DynObject, Registry};
-use energyml_storage::array::{ArrayData, ArrayLocation, ArrayMetadata, ArrayValues, ProxyTarget, locate_with};
+use energyml_storage::array::{
+    ArrayData, ArrayLocation, ArrayMetadata, ArrayValues, ProxyTarget, locate_with,
+};
 use energyml_storage::backend::ArrayBackend;
 use energyml_storage::epc::core_props::CoreProperties;
 use energyml_storage::epc::write::{Package, write_package};
@@ -540,7 +542,10 @@ pub fn save<W>(packed: &Packed, path: &Path, mut write_array: W) -> Result<Saved
 where
     W: FnMut(&Path, &PackedArray) -> Result<(), String>,
 {
-    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let folder = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let mut files = Vec::with_capacity(packed.arrays.len());
     for array in &packed.arrays {
         let name = Path::new(&array.file);

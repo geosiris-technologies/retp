@@ -25,8 +25,8 @@ use tokio::time::Instant;
 use super::destination::Destination;
 use super::ws::Ws;
 use super::{Filter, NOTIFICATION_PROTOCOL, PART_NOTIFICATION_PROTOCOL, RouteId};
-use crate::native::CertificateCheck;
 use crate::growing::notification::PartNotification;
+use crate::native::CertificateCheck;
 use crate::notifications::Notification;
 use crate::{AsyncClient, Clock, Sink, SystemClock, TransportError};
 

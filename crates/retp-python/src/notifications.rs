@@ -221,7 +221,9 @@ impl PySubscription {
             // lock refuses (`SessionBusy`) when another thread is using it.
             let guard = self.session.borrow(py);
             let session: &PySession = &guard;
-            let outcome = py.detach(|| session.with_live("ending a subscription", |live| live.unsubscribe_from(uuid, route)));
+            let outcome = py.detach(|| {
+                session.with_live("ending a subscription", |live| live.unsubscribe_from(uuid, route))
+            });
             match outcome {
                 Err(not_made) => Attempt::NotMade(failed(not_made)),
                 Ok(Err(client)) => Attempt::Made(Err(failed(Failure::from(client)))),

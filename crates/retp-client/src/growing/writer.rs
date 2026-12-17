@@ -5,7 +5,7 @@
 //! A source gives parts as they come ([`PartSource`]): an iterator
 //! ([`FromParts`]), the lines of a reader ([`ReadLines`] - a file, standard
 //! input), or a file followed as it grows ([`FollowedFile`], `tail -f`),
-//! each line made a part by a [`RowParser`](super::rows::RowParser)
+//! each line made a part by a [`RowParser`]
 //! ([`ParsedLines`]). The writer ([`GrowingWriter`]) batches them:
 //!
 //! - at most `batch_size` parts per `PutParts`, and never one uid twice in a

@@ -80,12 +80,14 @@ impl LiveSession {
     /// route is removed whatever the store answers: after this call nothing more is sent to its
     /// destination. Give the ids of **all** the channels the route was made for; to end only some,
     /// use [`asynchronous::unsubscribe_channels`](crate::channels::asynchronous::unsubscribe_channels)
-    /// on [`LiveSession::block_on`] and keep the route. One outcome per id, in the order asked.
+    /// on [`LiveSession::block_on`] and keep the route. One outcome per id, in the order asked. A route
+    /// another live session made is refused by name ([`ClientError::Invalid`]), nothing sent.
     pub fn unsubscribe_channels_from(
         &self,
         channel_ids: &[i64],
         route: RouteId,
     ) -> Result<Vec<Result<(), ErrorInfo>>, ClientError> {
+        self.refuse_foreign(route)?;
         let mut client = self.client().clone();
         let outcome = self.block_on(unsubscribe_channels(&mut client, channel_ids));
         self.unroute(route);
@@ -110,6 +112,7 @@ impl LiveSession {
     /// Ask the producer to stop (`StopStreaming`, 1) and remove `route`. The route is removed
     /// whatever the send came to; what the producer had already sent is delivered first.
     pub fn stop_streaming_from(&self, route: RouteId) -> Result<(), ClientError> {
+        self.refuse_foreign(route)?;
         let mut client = self.client().clone();
         let outcome = self.block_on(stop_streaming(&mut client));
         self.unroute(route);

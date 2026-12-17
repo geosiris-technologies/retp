@@ -125,8 +125,18 @@ impl Filter {
 }
 
 /// A route, to remove it.
+///
+/// A route carries the identity of the live session that made it, next to its own number: the
+/// numbers restart at 1 in each session, so a route kept past a reconnection would otherwise
+/// name a **different** route of the new session. A session refuses a route that is not its own
+/// (see [`LiveSession::owns`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct RouteId(u64);
+pub struct RouteId {
+    /// The routing table (so the live session) that numbered the route.
+    owner: u64,
+    /// The number within that table, from 1.
+    number: u64,
+}
 
 /// Bounds of the live session.
 #[derive(Debug, Clone)]
@@ -294,7 +304,7 @@ impl LiveSession {
             client.set_keepalive(Some(period));
         }
 
-        let routing = Arc::new(task::Routing::default());
+        let routing = Arc::new(task::Routing::new());
         let shared = Arc::new(task::Shared::default());
         let (failed_tx, failed_rx) = std::sync::mpsc::channel();
         let threads = task::start(
@@ -381,7 +391,26 @@ impl LiveSession {
         self.routing.add(filter, to)
     }
 
-    /// Stop routing.
+    /// Whether `route` was made by **this** live session. A route of another session (an older
+    /// one, before a reconnection, say) is not found here: [`LiveSession::unroute`] leaves the
+    /// routes of this session alone for it, and the `unsubscribe_*_from` and `stop_streaming_from`
+    /// calls refuse it by name ([`ClientError::Invalid`]) before sending anything.
+    pub fn owns(&self, route: RouteId) -> bool {
+        self.routing.owns(route)
+    }
+
+    /// The refusal of a route this session did not make.
+    pub(super) fn refuse_foreign(&self, route: RouteId) -> Result<(), ClientError> {
+        if self.owns(route) {
+            Ok(())
+        } else {
+            Err(ClientError::Invalid(EtpError::EINVALID_STATE.with_detail(
+                "this route was made by another live session (an earlier connection): it is not this session's to end",
+            )))
+        }
+    }
+
+    /// Stop routing. A route another session made is ignored (it names none of this session's).
     pub fn unroute(&self, route: RouteId) {
         if let Some(protocol) = self.routing.remove(route) {
             self.client.unsubscribe(protocol);

@@ -1,4 +1,8 @@
 version: 2
+# Every third-party release waits 30 days before Dependabot proposes it: a compromised or broken
+# release is usually found and yanked within that time. The cooldown applies to version updates
+# only; security updates (an advisory with a fixed version) still come at once. Our own crates
+# (energyml-*, retp-*, geosiris-*) are excluded from the wait.
 updates:
   - package-ecosystem: cargo
     directory: "/"
@@ -7,6 +11,9 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 30
+      exclude: ["energyml*", "retp*", "geosiris*"]
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]
@@ -15,3 +22,5 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 30

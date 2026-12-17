@@ -243,7 +243,7 @@ up. `token_source` replaces `token` and the other logins (giving both is refused
 
 `Session.renew()` asks the source for a token and sends `Authorize` with it, as
 `reauthorize` does with a token you hold; it returns how long the accepted token lasts,
-in seconds, when the source said. A session opened without a source refuses it. **When
+in seconds, when the source said. A session opened without a source refuses it (`ValueError`: give a token to `reauthorize` instead). **When
 to renew is the caller's.** To know when, listen to the session's own events:
 `Session.events()` returns a subscription (its `kind` is `"session"`) that delivers
 what happens to the session itself: `authorization_expiring` (the spec's warning of
@@ -263,7 +263,7 @@ with retp.connect(URL, token=TOKEN) as session:
     # A session opened with a plain token has no source to ask.
     try:
         session.renew()
-    except retp.RetpError as err:
+    except ValueError as err:
         print("nothing to renew from:", type(err).__name__, err)
     else:
         raise AssertionError("a session without a token source cannot renew")

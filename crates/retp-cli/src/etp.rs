@@ -1727,7 +1727,7 @@ fn said_push_report(report: &energyml_etp_store::push::Report) -> bool {
             report.skipped.len()
         );
     }
-    report.stopped.is_none() && report.left_out.is_empty()
+    report.is_complete()
 }
 
 /// A cause in words, its name first.

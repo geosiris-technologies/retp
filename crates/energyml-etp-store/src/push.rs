@@ -1256,6 +1256,15 @@ pub struct Warning {
 }
 
 impl Report {
+    /// Whether the push did everything it was asked: it did not stop
+    /// ([`Report::stopped`]) and no object of the source was left out
+    /// ([`Report::left_out`]). The one definition, for the command line's exit
+    /// code and for the bindings; a push that quietly sends fewer objects
+    /// looks exactly like a smaller model, so this is `false` for it.
+    pub fn is_complete(&self) -> bool {
+        self.stopped.is_none() && self.left_out.is_empty()
+    }
+
     /// Why the push stopped, sorted ([`Diagnosis`]); `None` when every
     /// island went through.
     pub fn diagnosis(&self) -> Option<Diagnosis> {

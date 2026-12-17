@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(client)* live channel subscriptions: `LiveSession::subscribe_channels_to`, `unsubscribe_channels_from`, `start_streaming_to` and `stop_streaming_from` route ChannelSubscribe (21) and ChannelStreaming (1) to a destination, the route set before the request leaves
+
 ## [0.4.0](https://github.com/geosiris-technologies/retp/compare/retp-client-v0.3.0...retp-client-v0.4.0) - 2026-11-19
 
 ### Added

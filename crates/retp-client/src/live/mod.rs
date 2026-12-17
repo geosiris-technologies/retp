@@ -37,6 +37,11 @@
 //! between them is bounded ([`LiveSettings::queue`]): when it is full the
 //! newest arrivals are dropped and counted ([`LiveSession::dropped`]).
 //!
+//! Channels (protocols 21 and 1) are routed the same way, and have their calls that subscribe
+//! **and** route, in the order that loses nothing: [`LiveSession::subscribe_channels_to`] and
+//! [`LiveSession::start_streaming_to`]. The session stays free for other requests while they
+//! wait: nothing holds it, unlike `channel_events`, which reads on the client it is given.
+//!
 //! What no route selects stays where [`AsyncClient`]
 //! keeps it. Note that an arrival taken from a protocol that is routed, but
 //! that no route of that protocol selects (a [`Filter::Subscription`] for
@@ -58,6 +63,7 @@
 //! ```
 
 mod blocking;
+mod channels;
 mod task;
 mod watch;
 mod ws;
@@ -74,6 +80,7 @@ use retp_proto::probe::{self, HandshakeSettings};
 use retp_proto::wire::EtpError;
 use retp_types::datatypes::Uuid;
 
+pub use channels::ChannelsSubscribed;
 pub use destination::{Callback, Console, Destination, JsonLines, Queue, as_json, as_line};
 
 use crate::native::Connect;

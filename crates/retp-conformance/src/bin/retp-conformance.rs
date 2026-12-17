@@ -396,6 +396,7 @@ fn main() -> Result<ExitCode> {
     };
     let checked = checks::run_with(&mut session, &options, &args.url, &mut progress);
     absorb(&mut report, checked);
+    let main_session_id = retp_conformance::Session::session(&session).session_id;
     let client = session.into_inner();
     if let Err(why) = client.close("conformance checked") {
         report.findings.push(Finding {
@@ -430,12 +431,22 @@ fn main() -> Result<ExitCode> {
         .and_then(|shake| endpoint.adapt(shake).map_err(|why| why.to_string()));
     match shake {
         Ok(shake) => match WebSocketTransport::connect(&shake, certificates) {
-            Ok(transport) => report.findings.extend(raw::checks(
-                transport,
-                SystemClock,
-                for_raw,
-                endpoint.credentials.clone(),
-            )),
+            Ok(transport) => {
+                let mut raw_session_id = None;
+                report.findings.extend(raw::checks_noting_session(
+                    transport,
+                    SystemClock,
+                    for_raw,
+                    endpoint.credentials.clone(),
+                    &mut raw_session_id,
+                ));
+                if let Some(raw_session_id) = raw_session_id {
+                    report.findings.push(retp_conformance::certification_reads::session_ids_distinct(&[
+                        ("the session of the checks", main_session_id),
+                        ("the raw session", raw_session_id),
+                    ]));
+                }
+            }
             Err(why) => report.findings.push(Finding {
                 id: "raw.session",
                 section: "§5.2.1.1",

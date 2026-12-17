@@ -41,6 +41,31 @@ not on a request chosen to pass.
 created and then deleted whatever happens in between. A dataspace the server
 already lists is never written into.
 
+## The errors and filters of the reads
+
+What a server answers to a bad read is checked by key, with the code the
+specification names. They are all reads, run without `--write`, and the code is
+in `certification_reads.rs`.
+
+| Check | The rule | Fails when |
+|---|---|---|
+| `store.get.invalid-uri` | a malformed URI in a map is EINVALID_URI (9) under its key, the other keys are still returned (§9.2.1.1) | another code, a lost key, one error for the whole request |
+| `store.get.unsupported-type` | a data object type the session did not negotiate is EDATAOBJECTTYPE_NOTSUPPORTED (16) (§5.2.2) | ENOT_FOUND, an object, no key |
+| `discovery.object-not-found` | GetResources on an absent object is ENOT_FOUND (11) (§8.2.1) | an empty listing, another code |
+| `discovery.type-filter.unsupported` | a `dataObjectTypes` filter on a type not negotiated is 16 (§8.2.2) | an empty listing, another code |
+| `discovery.type-filter` | traverse, then filter: every resource is of a type asked for and was in the unfiltered listing (§8.2.1.1) | a resource of another type, or one the unfiltered listing lacks |
+| `discovery.empty` | a request that finds nothing is one message, FIN, empty (§8.2.1) | an error, no FIN, resources |
+| `discovery.dataspace-scope` | scope and depth are ignored on a dataspace URI (§8.2.2) | two different listings |
+| `discovery.deleted.future` | a `deleteTimeFilter` in the future gives an empty answer with FIN (§8.2.1.2) | resources, an error, no FIN |
+| `discovery.deleted.retention` | a filter older than `ChangeRetentionPeriod` is ERETENTION_PERIOD_EXCEEDED (5001) (§8.2.1.2) | an answer, another code |
+| `timestamps.micros` | `storeCreated`, `storeLastWrite` and `currentDateTime` are microseconds from the Unix epoch (§3.12.5.1) | a stamp that reads as milliseconds or seconds, or a date in the future |
+| `wire.exception-shape` | a ProtocolException fills `error` or `errors`, never both (§3.7.2.1) | an exception that fills both |
+| `core.open-session.session-id.distinct` | two sessions never share an id (§5.2.2) | the same id twice |
+
+The two checks on a type the session did not negotiate need a type no
+negotiated wildcard covers: when every release is negotiated they say `not
+checked`, and why.
+
 ## Options worth knowing
 
 | Option | Effect |

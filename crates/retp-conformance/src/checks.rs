@@ -677,6 +677,7 @@ pub fn run_with<K: Session>(
     progress(&report);
     // --- Every other read an agreed protocol has, on what the store holds -------
     crate::reads::run(client, &mut seen, &mut report, chosen.as_deref(), &resources);
+    crate::certification_reads::run(client, &mut seen, &mut report, chosen.as_deref(), &spaces, &resources);
 
     report.exchanges.extend(client.exchanges());
     progress(&report);
@@ -774,6 +775,7 @@ pub fn run_with<K: Session>(
         None => Finding::new("wire.response-time", "§3.3.2.3 §1", "A store answers within the customer's ResponseTimeoutPeriod", None, Verdict::NotChecked, "nothing was asked"),
     });
     for event in client.unsolicited() {
+        crate::certification_reads::note_event(&mut seen, &event);
         if let Event::Delivered(delivery) = event
             && matches!(delivery.place, Place::Stray { .. })
         {
@@ -803,6 +805,7 @@ pub fn run_with<K: Session>(
     } else {
         report.findings.extend(wire_findings(&seen));
     }
+    report.findings.push(crate::certification_reads::exception_shape(&seen, rest));
     // Each time the session was opened again after a timeout, said.
     report.notes.extend(client.renewals());
     report.requests = Report::requests_of(&seen.calls);
@@ -3086,7 +3089,7 @@ pub(crate) fn exception_of(deliveries: &[Delivery]) -> Option<String> {
 
 /// A request that must be refused with `expected`, and what came instead.
 #[allow(clippy::too_many_arguments)]
-fn expect_error<K: Session, M: EtpMessage>(
+pub(crate) fn expect_error<K: Session, M: EtpMessage>(
     client: &mut K,
     seen: &mut Seen,
     report: &mut Report,

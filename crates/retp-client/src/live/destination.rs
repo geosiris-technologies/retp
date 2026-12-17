@@ -21,6 +21,7 @@ use retp_proto::wire::{Body, Delivery};
 use serde_json::{Value, json};
 
 use crate::clock::{Clock, SystemClock};
+use crate::growing::notification::PartNotification;
 use crate::notifications::{Notification, uuid_text};
 
 /// Where what arrives unasked goes. Called on the dispatcher thread, never on the session
@@ -84,9 +85,12 @@ pub fn as_line(event: &Event) -> String {
 fn record(event: &Event, received: &str) -> Value {
     match event {
         Event::Delivered(delivery) => {
-            let subscription = Notification::of(event.clone())
-                .subscription()
-                .map(|uuid| uuid_text(&uuid));
+            // The uuid the store repeats for a subscription: protocols 5 and 7 have one.
+            let subscription = match delivery.header.protocol {
+                7 => PartNotification::of(event.clone()).subscription(),
+                _ => Notification::of(event.clone()).subscription(),
+            }
+            .map(|uuid| uuid_text(&uuid));
             match &delivery.body {
                 Body::Message(message) => json!({
                     "received": received,

@@ -84,6 +84,11 @@ name = "live_blocking"
 path = "tests/live_blocking.rs"
 required-features = ["live"]
 
+[[test]]
+name = "live_streams"
+path = "tests/live_streams.rs"
+required-features = ["live"]
+
 [[example]]
 name = "renew_on_warning"
 path = "examples/renew_on_warning.rs"

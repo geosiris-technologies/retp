@@ -46,7 +46,14 @@ Bound, function by function (Python name, then the Rust item it calls):
 | `Session.start_transaction(dataspaces, read_only=, message=)`, `commit_transaction(t)`, `rollback_transaction(t)` | `retp_client::start_transaction`, `commit_transaction`, `rollback_transaction`; `retp.Transaction` holds the library's `Transaction` |
 | `Session.channel_metadata(uris)` | `retp_client::channels::channel_metadata`; `retp_avro::Avro::to_json` |
 | `Session.get_ranges(ranges)` | `retp_client::channels::get_ranges`; `Avro::from_json_str`, `to_json`; `native::random_uuid` |
-| `Session.download_epc(dataspace, types=, uris=, arrays=, references=)` | `energyml_etp_store::pack::pack` |
+| `Session.download_epc(dataspace, types=, uris=, arrays=, references=, path=)` | `energyml_etp_store::pack::pack`; with `path`, `pack::save_with` over `energyml_storage::hdf5::Hdf5Backend` (the `hdf5` feature; without it `pack::save` refusing each array by name), the library's refusal of a file name that leaves the archive's folder kept as a `LocalError`; returns `pack::Saved` and the package's `left_out` and `taken` |
+| `Session.download(dataspace, directory, types=, format=, batch=, overwrite=, retries=)` | `retp_client::download::download_resumable` over `native::Reopen` (the sessions are opened as `connect` opened this one); the run's `Setback`s told in words, `DownloadReport` flattened (`DownloadReport::complete` read, not decided); a `Stopped` run raised: `RunError::GaveUp` is a `ConnectionLost`, `RunError::Refused` and `DownloadError::Client` the library's `ClientError` kind, `DownloadError::Io` a `LocalError` |
+| `Session.put_arrays(uri, arrays, one_by_one=)` | `energyml_etp_store::convert::arrays::array_to_wire` (or `booleans_to_wire`, for flags), the one door from typed values to the wire `Array`, then `retp_client::arrays::write_arrays_with` (`PutDataArrays`, `Grouping::Together` or `OneByOne`); each array answers for itself, keyed by path |
+| `Session.declare_array(uri, path, dimensions, dtype, preferred=)` | `retp_client::arrays::declare_arrays` (`PutUninitializedDataArrays`); the logical and transport types of `dtype` are the ones `array_to_wire` gives an array of no value of that element type, not a table of the bridge |
+| `Session.put_subarray(uri, path, start, values, declared=)` | `array_to_wire` for the block, then `retp_client::arrays::write_subarrays` (`PutDataSubarrays`); `declared` is `SubarrayWrite::declared`, the library's check that the block lies inside |
+| `Session.subscribe_channels(channels, to=)` | `retp_avro::Avro::from_json_str` for each `ChannelSubscribeInfo`, then `retp_client::live::LiveSession::subscribe_channels_to` (`ChannelsSubscribed`); `unsubscribe_channels_from` ends it, by the accepted channels' ids |
+| `Session.start_streaming(to=)` | `LiveSession::start_streaming_to`; `stop_streaming_from` ends it |
+| `Session.subscribe_parts(uri, with_data=, format=, to=)` | `retp_client::growing::notification::PartSubscription`, `LiveSession::subscribe_parts_to`; `unsubscribe_parts_from` ends it |
 
 Each operation added after the first scope is a free function of `session.rs`
 over any `retp_client::Blocking` client (`delete_objects`, `create_dataspaces`,
@@ -54,10 +61,22 @@ over any `retp_client::Blocking` client (`delete_objects`, `create_dataspaces`,
 its remote, and which `tests/operations.rs` runs on a client whose other end is
 a server connection in memory (`retp_client::memory`).
 
-Not bound, though Rust has them: catch-up (`changes_since`) and resumable runs
-(`retp_client::resume`, the directory download). Not bound because Rust lacks a
-piece first: writing arrays (G2), channel subscriptions and ChannelStreaming
-(G11), writing a packed dataspace to disk (G12); section 9.
+Not bound, though Rust has them: catch-up (`changes_since`) and the growing objects'
+own requests (`retp_client::growing`). Not bound because Rust lacks a piece first:
+string arrays (G9), the producer side of ChannelDataLoad; section 9.
+
+### Live subscriptions
+
+`Session.subscribe`, `subscribe_channels`, `start_streaming` and `subscribe_parts` return the one
+class `Subscription` (`kind`: `notifications`, `channels`, `streaming`, `parts`). What lies between
+the library and Python is `src/streams.rs`, plain Rust: the channels read from their Avro JSON
+(`channels_from_json`), what the store's per-channel answer comes to (`channels_opened`: a store that
+accepts none raises, the refused of a partial acceptance stay in `Subscription.refused`), and how each
+kind ends (`Ending`, `end`), which `lifecycle::end_once` keeps whole until the ending was attempted.
+`src/notifications.rs` only builds the destination (a queue, a JSON Lines file, a callable) and hands it
+to the library; **events are delivered on the live session's dispatcher thread, so the session is not
+held while Python waits for them**. The route of protocol 21 hears every channel event of the session
+(the store names channels by id, not by a subscription): the library's own rule, said in the docs.
 
 ### Moving objects between `energyml.rust` and a dataspace
 
@@ -71,15 +90,15 @@ both already speak:
   and arrays, planned in islands of transactions by `push`.
 - **Objects, one at a time** (works with what exists today):
   `session.put_objects("demo", [epc.get(uri) for uri in uris])`. The dictionaries
-  are the same convention on both sides. Arrays do not follow (they need an
-  array-writing binding, gap G2), and dependencies between the objects are the
+  are the same convention on both sides. Arrays do not follow by themselves
+  (`session.put_arrays(uri, {path: ndarray})` writes them, once the object is there), and dependencies between the objects are the
   caller's business unless they go in the same call.
 - **A dataspace to an `Epc`**: `session.get_object(uri)` gives a dictionary that
   `Epc.put` accepts; arrays do not follow until `read_array` is paired with
   `Epc.write_array`, which is the caller's loop (nothing is lost, but nothing is
   planned either). The proper path is `session.download_epc(dataspace)`
   (`energyml_etp_store::pack`): the package's bytes and its arrays, in memory;
-  the arrays are written by the caller (G12).
+  the arrays are written by the caller, or by `download_epc(path=...)`, which writes the package and its HDF5 files (G12).
 - **In memory, with no file in between**: `energyml.rust` has no
   `Epc.to_bytes()` (gap G3 on that side).
 
@@ -323,6 +342,16 @@ TODO(verify): that this works on Linux, macOS and Windows.
   (destinations, units, cycles) and `plan_push`'s refusals (`skip_present`,
   a package that is not there). What a push and a plan do is tested in
   `energyml-etp-store`.
+- `tests/arrays_put.rs`: writing arrays on a client whose other end is a server connection in
+  memory: what leaves for each element type (the transport the one door gives), each array
+  answering for itself, a shape that does not fill its dimensions never sent, a declaration and a
+  block (with `declared`) and their refusals.
+- `tests/packages.rs`: a package written beside its arrays through a recording backend, a file name
+  that leaves the folder refused before anything is written, a directory download's report and its
+  stop.
+- `tests/streams.rs`: the channels read from their JSON, the store's per-channel answer (partial
+  acceptance, none accepted, a wrong count), the ending of channels, and that a subscription's
+  ending keeps its ids until it was attempted.
 - `tests/lifecycle.rs`: the lock of a session (busy, poisoned), ending a
   subscription once and only when the ending was attempted, what `__exit__` raises,
   the refusal on a session that is not live.
@@ -345,16 +374,14 @@ existing Rust and flagged where it is.
   dataspace, objects, options)` would remove the staging, give the CLI and the
   front end the same entry, and say what an object put alone should do with its
   dangling references.
-- **G2. Writing an array from numbers, from a session.** `retp_client::arrays::write_arrays`
-  takes an `Array` (dimensions, logical type, transport type, `ArrayValues`).
-  The one conversion from stored numbers to that `Array` is
-  `energyml_etp_store::push::to_wire` (`push` and the writer call it), but it is
-  `pub(crate)`. `EtpStore::put_arrays` writes arrays, but it wraps its own
-  `Client`, not the `Remote` this bridge holds, so the bridge cannot call it. The
-  public `convert::arrays::array_data_to_etp` gives a `DataArray` without the
-  logical type. Rebuilding either in the bridge would be a second spelling of how a
-  number is widened. Making a named conversion public in `energyml-etp-store` lifts
-  this; until then `write_array` is not bound.
+- **G2. Writing an array from numbers, from a session.** *Lifted:*
+  `energyml_etp_store::convert::arrays::array_to_wire` (and `booleans_to_wire`) is the one public
+  door from typed values to the wire `Array`, shape checked there, and `push` and the writer go
+  through it. `Session.put_arrays`, `declare_array` and `put_subarray` call it and then
+  `retp_client::arrays::write_arrays_with`, `declare_arrays` and `write_subarrays` on the
+  session's own `Remote`; the bridge keeps no table of how an element type travels (a
+  declaration asks the door for an array of no value of the type). What stays open: strings
+  (G9) and the HDF5-less dtypes numpy has (`float16`, complex).
 - **G3. Bytes of an EPC.** `energyml.rust.Epc` has no save-to-bytes, and
   `push` only reads an `EnergymlStorage` that lives in the same module, so the
   hand-off between the two wheels goes through a file.
@@ -381,26 +408,19 @@ existing Rust and flagged where it is.
   this draft (refused by name). Whether string arrays cross as a list or as a
   numpy `U` array is a convention to fix in `energyml-rust` as well, so both
   bridges agree.
-- **G10. A Rust-side check for what "complete" means for a push.** The
-  CLI says it in its exit code (`stopped.is_none() && left_out.is_empty()`);
-  `PushReport::complete` repeats that line. It should be a method of
-  `push::Report`.
-- **G11. Subscribing to channels.** `retp_client::channels::subscribe_channels`
-  and `start_streaming` exist, and a live session can route protocol 21 or 1
-  to a destination (`LiveSession::route`), but the two are separate calls. For
-  notifications the library joins them (`LiveSession::subscribe_to`: the route
-  first, so that nothing arriving between the answer and the route is lost; a
-  refusal removes it); for channels nothing does, and doing it in the bridge
-  would be that ordering written a second time. A
-  `LiveSession::subscribe_channels_to` (and its `unsubscribe`) lifts this;
-  `channel_metadata` and `get_ranges` are bound meanwhile.
-- **G12. A packed dataspace to disk.** `pack` returns the package's bytes and
-  its arrays in memory; writing the arrays into the HDF5 files the package names
-  is done by the command line itself (`retp-cli`'s `download_epc` and
-  `write_array`, over `Hdf5Backend`), not by a library function. A
-  `pack::save(packed, path)` in `energyml-etp-store` would give
-  `download_epc(path=...)` without a second writer in the bridge; until then the
-  bridge returns what `pack` returns.
+- **G10. A Rust-side check for what "complete" means for a push.** *Lifted:*
+  `push::Report::is_complete` is the one definition (the CLI's exit code and the bridge); the
+  flattened `PushReport` reads it once (`complete`), it does not repeat the rule.
+- **G11. Subscribing to channels.** *Lifted:* `LiveSession::subscribe_channels_to`,
+  `unsubscribe_channels_from`, `start_streaming_to`, `stop_streaming_from` (and, for the parts of a
+  growing object, `subscribe_parts_to`, `unsubscribe_parts_from`) set the route before the request
+  and remove it on a refusal, as `subscribe_to` does. The bridge binds them (`subscribe_channels`,
+  `start_streaming`, `subscribe_parts`); the ordering is the library's.
+- **G12. A packed dataspace to disk.** *Lifted:* `energyml_etp_store::pack::save` and
+  `save_with` write the archive and each array beside it, refusing a file name that leaves the
+  archive's folder before writing anything. `download_epc(path=...)` calls `save_with` over the
+  HDF5 backend, with the command line's own fallback without the `hdf5` feature. The resumable
+  directory download (`retp_client::download::download_resumable`) is bound as `Session.download`.
 
 Typing: the stubs are written by hand (`python/retp/*.pyi`, `py.typed`), not generated,
 while pyo3's generation of stubs stays experimental (TODO(verify): the state of
@@ -419,4 +439,5 @@ it to a destination - nobody polls.
 - Whether `retp` and `energyml.rust` should be one wheel one day. They are two
   now so that the ETP stack does not weigh on the people who only read EPC files,
   and the other way round; the dependency allow-list test keeps it that way.
-- The shape of a channel subscription binding, once G11 is in Rust.
+- The subscriptions of the parts of a growing object are bound; the growing object's own requests
+  (`parts_metadata`, `get_parts_by_range`, `put_parts` ...) are not yet.

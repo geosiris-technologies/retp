@@ -88,6 +88,18 @@ fn a_journal_that_names_no_file_is_refused() {
     assert_eq!(choices.check().unwrap_err().kind, Kind::BadArgument);
 }
 
+/// "Complete" is the library's own answer (`push::Report::is_complete`), read when the report is
+/// flattened: nothing stopped and nothing was left out.
+#[test]
+fn a_report_is_complete_as_the_library_says_and_not_as_the_bridge_decides() {
+    assert!(PushReport::of(Report::default()).complete);
+    let left_out = Report {
+        left_out: vec!["an object nobody could send".into()],
+        ..Report::default()
+    };
+    assert!(!PushReport::of(left_out).complete, "an object left out is not complete");
+}
+
 /// What was skipped, the splits and the new sessions cross as the library
 /// said them; a push that gave up says so, and says the island's outcome is
 /// unknown.
@@ -181,7 +193,7 @@ fn the_report_carries_what_was_skipped_split_and_reopened() {
     assert_eq!((stop.island, stop.kind), (1, StopKind::GaveUp));
     assert_eq!(stop.message, "the connection fell");
     assert_eq!(stop.cause, None, "a stop that is no refusal names no cause");
-    assert!(!flat.complete());
+    assert!(!flat.complete);
 }
 
 /// **The sorted stop crosses as the library sorted it**, beside the

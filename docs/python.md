@@ -524,6 +524,49 @@ HDF5 backend. `left_out` says what could not be taken (an object that does not
 read, an array the store refused): a package thinner than the dataspace is said,
 never silent.
 
+#### To disk, with its arrays
+
+```python
+saved = session.download_epc("demo", path="out/demo.epc")
+print(saved["epc"], saved["arrays"], saved["objects"])
+for said in saved["left_out"]:
+    print("left out:", said)
+```
+
+With `path`, the package is written instead of returned: the archive at `path`
+(folders created), and each array into the HDF5 file the package names for it,
+**beside the archive**, through `energyml_etp_store::pack::save_with`. It returns
+`{"epc", "arrays", "objects", "left_out", "taken"}`: the paths written (`arrays`,
+in the order of the package's arrays) and what the package lacks, said as in
+memory. A file name that is absolute or climbs out of the archive's folder (the
+name comes from an object the server sent, and a server does not choose where on
+disk a download writes) raises `LocalError` **before anything is written**; so does
+a write that fails, and what was written stays. A build without the `hdf5` feature
+(the published wheels have it) writes the archive and refuses the arrays by name.
+
+### A dataspace into a directory
+
+```python
+report = session.download("demo", "out/demo", types=["resqml20.*"], retries=5)
+if not report["complete"]:
+    print(report["failed"], report["unnamed"], report["listing_cut_short"])
+```
+
+`download` is `retp_client::download::download_resumable`, as `retp etp download`
+is: one file per object (`<type>_<uuid>.<ext>`), by batches of `batch` objects.
+**The files already there are its journal**: each is written under a temporary name
+and renamed once complete, so a call made again goes on where a stopped one
+stopped, even after the process died (`overwrite=True` writes them again). A lost
+connection opens a new session (as `connect` opened this one) and asks the batch
+again, a batch that keeps failing is halved, and after `retries` failures in a row
+the call raises: `ConnectionLost` (naming how many files were written before),
+or `LocalError` when a file cannot be written. It returns `{"listed", "written",
+"already_there", "failed", "unnamed", "listing_cut_short", "setbacks", "complete"}`
+(`failed` maps a URI to its `Failure`, `setbacks` says in words what the run did to
+go on): **check `complete`**, a call that returns is not necessarily a download in
+full. Each file is the object as the server sent it (`format="xml"` or `"json"`,
+one the session agreed), not an EnergyML dictionary.
+
 ## Arrays
 
 An object does not contain its numbers: it names arrays, by a path inside the
@@ -552,9 +595,48 @@ the crate's `ARCHITECTURE.md`. String arrays, and bytes of a type without a fixe
 element size, are refused by name (`retp.Unsupported`); they are not returned as
 an empty array.
 
-Writing arrays from numpy is not bridged yet: the one conversion from numbers to
-what the wire carries (`energyml_etp_store::push::to_wire`, where the logical
-and transport types are chosen) is not public in Rust.
+### Writing arrays
+
+Needs a session opened with `writing=True`.
+
+```python
+import numpy as np
+
+points = np.arange(12, dtype="float64").reshape(4, 3)
+done, errors = session.put_arrays(uri, {path: points, other_path: flags})
+for failed_path, failure in errors.items():
+    print(failed_path, failure["kind"], failure["message"])
+
+# An array too big to send whole: declare it, then send it block by block
+session.declare_array(uri, path, [1000000, 3], "float64", preferred=[1000, 3])
+session.put_subarray(uri, path, [0, 0], points[:1000], declared=[1000000, 3])
+```
+
+`put_arrays(uri, arrays, one_by_one=False)` is DataArray's `PutDataArrays`
+(`retp_client::arrays::write_arrays_with`): `arrays` maps each array's path in the
+resource to a numpy array, whose **shape is the array's dimensions**. It returns
+`(done, errors)`, keyed by path as `array_metadata` is: nothing asked is missing
+from both. Each array answers for itself: one whose values do not fill its
+dimensions never leaves (`errors[path]["kind"]` is `"ValueError"`), one the store
+refuses carries its code, and the others go through. The arrays go together, as
+many per message as the negotiated size allows, and one too big for a message is
+declared and sent block by block by the library; `one_by_one=True` sends each in a
+message of its own.
+
+The dtype is exactly one the wire has: `float64`, `float32`, `int64`, `int32`,
+`int16`, `int8`, `uint64`, `uint32`, `uint16`, `uint8` or `bool`. Numpy does not
+convert silently here, another dtype raises `TypeError`, and a string array does not
+cross yet. How each type travels (an `int16` as `arrayOfInt`, a `uint32` as
+`arrayOfLong`, ETP 1.2 section 13.2.2.1) and the shape check are
+`energyml_etp_store::convert::arrays::array_to_wire`'s, the one door `push` uses
+too.
+
+`declare_array(uri, path, dimensions, dtype, preferred=None)` is
+`PutUninitializedDataArrays` (the shape and the type, no value; `dtype` a numpy
+dtype, type or name) and `put_subarray(uri, path, start, values, declared=None)`
+is `PutDataSubarrays` (`values` is the block, its shape the block's; `start` where
+it begins, one entry per dimension; with `declared`, a block that goes outside the
+array is refused before it leaves, as a `ValueError`). Both raise on a refusal.
 
 ## Channels
 
@@ -581,7 +663,8 @@ library writes (`retp_avro`, ETP section 3.8.1): camel-case field names, and a
 union as a one-entry object naming its branch (`{"long": 0}`). A range that does
 not read as a `ChannelRangeInfo` raises `ValueError` naming it.
 
-Subscribing to channels, and ChannelStreaming, are not bridged yet (see below).
+Subscribing to channels, and ChannelStreaming, are under
+[Live subscriptions](#live-subscriptions-channels-streaming-parts).
 
 ## Failures
 
@@ -638,17 +721,66 @@ change is the JSON object the Rust library writes (`retp_client::live::as_json`)
 `received`, `protocol`, `message`, `subscription`, `body`. A REST session sends
 no notifications: `subscribe` raises `Unsupported`.
 
+### Live subscriptions: channels, streaming, parts
+
+Three more subscriptions, on the same footing as `subscribe`: the live session
+routes what the store sends on its own to `to` (a path, a callable, or nothing:
+iterate the subscription), on its dispatcher thread, **so the session goes on
+answering requests meanwhile** and nothing polls. Each returns a `Subscription`
+(`kind` says which; `close()` ends it by the library's ending of its kind, with the
+rule above for a `close()` that could not be made).
+
+```python
+info = {"channelId": 7, "startIndex": {"item": {"long": 0}}, "dataChanges": True,
+        "requestLatestIndexCount": None}
+
+with session.subscribe_channels([info]) as values:
+    print(values.channels, values.refused)      # accepted ids; {id: failure} for the others
+    for event in values:                        # new values, replacements, truncations
+        print(event["message"], event["body"])
+
+with session.start_streaming(to=lambda event: print(event["message"])):
+    ...                                         # leaving the block sends StopStreaming
+
+with session.subscribe_parts(growing_uri, with_data=True) as parts:
+    for event in parts:
+        print(event["message"], event["body"])
+```
+
+- `subscribe_channels(channels, to=None)` is ChannelSubscribe's
+  `SubscribeChannels` (`LiveSession::subscribe_channels_to`). Each channel is a
+  `ChannelSubscribeInfo` (a dictionary or its JSON text) in the ETP Avro JSON
+  encoding, as for `get_ranges`: `channelId`, `startIndex`, `dataChanges`,
+  `requestLatestIndexCount`. The store answers per channel: the ones it accepted
+  are `Subscription.channels`, the ones it refused `Subscription.refused`
+  (`{id: failure}`, never dropped). **A store that accepts none raises
+  `ServerError`** naming each channel and its reason. A channel has no
+  subscription uuid on the wire, so the route is the protocol's: this subscription
+  hears every channel event of the session, whichever call subscribed it, and
+  `close()` sends `UnsubscribeChannels` for the accepted channels.
+- `start_streaming(to=None)` is ChannelStreaming's `StartStreaming`
+  (`LiveSession::start_streaming_to`): a message that expects no answer, so
+  nothing says the producer took it up but its first arrival. `close()` sends
+  `StopStreaming`.
+- `subscribe_parts(uri, with_data=False, format="xml", to=None)` is
+  GrowingObjectNotification's `SubscribePartNotifications`
+  (`LiveSession::subscribe_parts_to`): the parts of the growing object at `uri`
+  that appear, change, are deleted or are replaced. A subscription has no starting
+  point: what was written before the answer is read with the growing object's own
+  requests. A session without protocol 7 is refused by name, and a refusal by the
+  store raises `ServerError`.
+
+For these three `Subscription.id` is `None` (channels, streaming) or the
+subscription's uuid (parts), and `Subscription.uri` is `None` for channels and
+streaming. A REST session sends nothing unasked: each raises `Unsupported`.
+
 ## What is not there yet
 
 Each of these waits for the Rust library first; the crate's `DESIGN.md`
 (section 9) says what Rust must grow:
 
-- writing arrays from numpy (the conversion to the wire is not public);
-- subscribing to channels and ChannelStreaming (Rust has no call that sets the
-  route and subscribes in one step, as `LiveSession::subscribe_to` does for
-  notifications);
-- writing a downloaded dataspace to disk with its HDF5 files in one call (the
-  command line does it itself; the library returns the package in memory).
+- string arrays from numpy (the convention is to fix in Rust for both bridges);
+- the producer side of ChannelDataLoad (Rust has no `open_channels` yet).
 
 Listening to the session's own events (the server's warning that the token is
 expiring among them) is not bridged yet: `Session.subscribe` carries store

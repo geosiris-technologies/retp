@@ -8,14 +8,14 @@
 //! (`detach`, `Bound`, `into_pyarray`). `scripts/wheel-smoke.py` calls into
 //! this file through an installed wheel, with no server.
 
-use numpy::IntoPyArray;
+use numpy::{IntoPyArray, PyReadonlyArrayDyn};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
-use energyml_etp_store::pack::{Packed, Wanted};
+use energyml_etp_store::pack::{Packed, Saved, Wanted};
 use energyml_storage::array::ArrayValues as StoredValues;
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyValueError};
+use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 use retp_client::Transaction;
@@ -26,9 +26,9 @@ use retp_client::resume::Came;
 
 use crate::lifecycle::{exit_outcome, lock_session, needs_live};
 use crate::session::{
-    ArrayInfos, ArrayRead, ChannelRecords, ConnectOptions, CustomValue, DataspaceRow, Failure, IslandRow,
-    Kind, Objects, Outcomes, PushChoices, PushPlan, PushReport, Resources, Session, SupportedTypeRow,
-    parse_split, pause_of, plan_epc,
+    ArrayInfos, ArrayRead, ArrayToPut, ChannelRecords, ConnectOptions, CustomValue, DataspaceRow,
+    DownloadSummary, Failure, IslandRow, Kind, Objects, Outcomes, PushChoices, PushPlan, PushReport,
+    PutValues, Resources, Session, SupportedTypeRow, parse_split, pause_of, plan_epc,
 };
 use energyml_etp_store::push::{Cause, Diagnosis};
 
@@ -302,7 +302,7 @@ fn report_into_py<'py>(py: Python<'py>, report: &PushReport) -> PyResult<Bound<'
     let out = PyDict::new(py);
     out.set_item("islands", islands_into_py(py, &report.islands)?)?;
     out.set_item("sent", report.sent)?;
-    out.set_item("complete", report.complete())?;
+    out.set_item("complete", report.complete)?;
     out.set_item("left_out", &report.left_out)?;
     out.set_item("dangling", &report.dangling)?;
     out.set_item("without_transactions", report.without_transactions)?;
@@ -389,6 +389,87 @@ fn values_into_py(py: Python<'_>, values: Decoded) -> PyResult<Py<PyAny>> {
             ));
         }
     })
+}
+
+/// A numpy array's values, flat and row-major, with its shape: the shape is the array's
+/// dimensions, and the values go to `energyml_etp_store`'s one door (`session::wire_array`),
+/// which checks them. The dtype is **exactly** one the wire has (`float64` ... `uint8`, `bool`):
+/// numpy does not convert silently here, and a string array does not cross yet (G9).
+fn values_from_py(values: &Bound<'_, PyAny>) -> PyResult<(Vec<i64>, PutValues)> {
+    macro_rules! numbers {
+        ($t:ty, $variant:ident) => {
+            if let Ok(array) = values.extract::<PyReadonlyArrayDyn<'_, $t>>() {
+                let view = array.as_array();
+                let shape = view.shape().iter().map(|d| *d as i64).collect();
+                let flat = view.iter().copied().collect();
+                return Ok((shape, PutValues::Numbers(StoredValues::$variant(flat))));
+            }
+        };
+    }
+    numbers!(f64, F64);
+    numbers!(f32, F32);
+    numbers!(i64, I64);
+    numbers!(i32, I32);
+    numbers!(i16, I16);
+    numbers!(i8, I8);
+    numbers!(u64, U64);
+    numbers!(u32, U32);
+    numbers!(u16, U16);
+    numbers!(u8, U8);
+    if let Ok(array) = values.extract::<PyReadonlyArrayDyn<'_, bool>>() {
+        let view = array.as_array();
+        let shape = view.shape().iter().map(|d| *d as i64).collect();
+        return Ok((shape, PutValues::Booleans(view.iter().copied().collect())));
+    }
+    Err(PyTypeError::new_err(
+        "values must be a numpy array of float64, float32, int64, int32, int16, int8, uint64, uint32, \
+         uint16, uint8 or bool (string arrays do not cross yet)",
+    ))
+}
+
+/// The name numpy gives a dtype (`float64`), from a dtype, a type or a name.
+fn dtype_name(py: Python<'_>, dtype: &Bound<'_, PyAny>) -> PyResult<String> {
+    py.import("numpy")?
+        .call_method1("dtype", (dtype,))?
+        .getattr("name")?
+        .extract()
+}
+
+/// A package saved to disk: `{"epc": path, "arrays": [paths], "objects", "left_out", "taken"}`.
+fn saved_into_py<'py>(py: Python<'py>, packed: &Packed, saved: &Saved) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("epc", saved.epc.to_string_lossy().into_owned())?;
+    let files: Vec<String> = saved
+        .arrays
+        .iter()
+        .map(|file| file.to_string_lossy().into_owned())
+        .collect();
+    out.set_item("arrays", files)?;
+    out.set_item("objects", packed.objects)?;
+    out.set_item("left_out", &packed.left_out)?;
+    let taken = PyDict::new(py);
+    for (uri, when) in &packed.taken {
+        taken.set_item(uri, when)?;
+    }
+    out.set_item("taken", taken)?;
+    Ok(out)
+}
+
+/// What a directory download did.
+fn download_into_py<'py>(py: Python<'py>, report: &DownloadSummary) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("listed", report.listed)?;
+    out.set_item("written", report.written)?;
+    out.set_item("already_there", report.already_there)?;
+    out.set_item("failed", errors_into_py(py, &report.failed)?)?;
+    out.set_item("unnamed", &report.unnamed)?;
+    match &report.listing_cut_short {
+        Some(failure) => out.set_item("listing_cut_short", failure_into_py(py, failure)?)?,
+        None => out.set_item("listing_cut_short", py.None())?,
+    }
+    out.set_item("setbacks", &report.setbacks)?;
+    out.set_item("complete", report.complete)?;
+    Ok(out)
 }
 
 /// `{uri: failure}` for the URIs of a plural call that did not go through.
@@ -958,6 +1039,166 @@ impl PySession {
         Ok((values_into_py(py, values)?, dimensions))
     }
 
+    /// Put arrays of one resource: `arrays` maps each array's path in the resource to a numpy
+    /// array (float64, float32, int64 ... uint8 or bool; its shape is the array's dimensions).
+    /// Returns `(done, errors)`: the paths the store took, and `{path: {"kind", "code",
+    /// "message"}}` for the ones it did not (an array whose values do not fill its dimensions
+    /// never leaves). An array too big for one message is declared and sent block by block, by the
+    /// library; `one_by_one` sends each in its own message. Needs a session opened with
+    /// `writing=True`.
+    #[pyo3(signature = (uri, arrays, *, one_by_one = false))]
+    fn put_arrays<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        arrays: &Bound<'py, PyDict>,
+        one_by_one: bool,
+    ) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
+        let mut items = Vec::with_capacity(arrays.len());
+        for (path, values) in arrays.iter() {
+            let (dimensions, values) = values_from_py(&values)?;
+            items.push(ArrayToPut {
+                path: path.extract::<String>()?,
+                dimensions,
+                values,
+            });
+        }
+        let outcomes = py
+            .detach(|| self.session()?.put_arrays(uri, items, one_by_one))
+            .map_err(failed)?;
+        let done = outcomes.done.iter().map(|(path, ())| path.clone()).collect();
+        Ok((done, errors_into_py(py, &outcomes.failed)?))
+    }
+
+    /// Declare an array before its blocks are written (`PutUninitializedDataArrays`): its path, its
+    /// `dimensions` and its element type `dtype` (a numpy dtype, type or name), no value;
+    /// `preferred` is the block shape the writer would like it read by. Raises on a refusal.
+    /// Needs `writing=True`.
+    #[pyo3(signature = (uri, path, dimensions, dtype, *, preferred = None))]
+    fn declare_array(
+        &self,
+        py: Python<'_>,
+        uri: &str,
+        path: &str,
+        dimensions: Vec<u64>,
+        dtype: &Bound<'_, PyAny>,
+        preferred: Option<Vec<u64>>,
+    ) -> PyResult<()> {
+        let dtype = dtype_name(py, dtype)?;
+        py.detach(|| {
+            self.session()?
+                .declare_array(uri, path, dimensions, &dtype, preferred.unwrap_or_default())
+        })
+        .map_err(failed)
+    }
+
+    /// Put one block of an array (`PutDataSubarrays`): `values` is a numpy array whose shape is the
+    /// block's, `start` where it begins in the array (one entry per dimension). With `declared`
+    /// (the array's dimensions), a block that goes outside is refused before it leaves. Raises on a
+    /// refusal. Needs `writing=True`.
+    #[pyo3(signature = (uri, path, start, values, *, declared = None))]
+    fn put_subarray(
+        &self,
+        py: Python<'_>,
+        uri: &str,
+        path: &str,
+        start: Vec<u64>,
+        values: &Bound<'_, PyAny>,
+        declared: Option<Vec<u64>>,
+    ) -> PyResult<()> {
+        let (dimensions, values) = values_from_py(values)?;
+        py.detach(|| {
+            self.session()?
+                .put_subarray(uri, path, start, &dimensions, values, declared)
+        })
+        .map_err(failed)
+    }
+
+    /// Subscribe to channels (ChannelSubscribe): `channels` are `ChannelSubscribeInfo` dictionaries
+    /// (or their JSON text) in the ETP Avro JSON encoding: `channelId`, `startIndex`,
+    /// `dataChanges`, `requestLatestIndexCount`. What the store says on its own (new values,
+    /// replacements, truncations) goes to `to`, as for `subscribe`. The route of protocol 21 hears
+    /// every channel event of the session. A store that accepts no channel raises `ServerError`;
+    /// one that accepts some leaves the others in `Subscription.refused`.
+    #[pyo3(signature = (channels, *, to = None))]
+    fn subscribe_channels(
+        slf: Py<Self>,
+        py: Python<'_>,
+        channels: Vec<Bound<'_, PyAny>>,
+        to: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<crate::notifications::PySubscription> {
+        let texts = channels
+            .iter()
+            .map(|one| dumps(py, one))
+            .collect::<PyResult<Vec<_>>>()?;
+        crate::notifications::subscribe_channels(py, &slf, &texts, to)
+    }
+
+    /// Ask a producer to stream (ChannelStreaming, `StartStreaming`, a message with no answer): what
+    /// it streams goes to `to`. `close()` on the returned subscription sends `StopStreaming`.
+    #[pyo3(signature = (*, to = None))]
+    fn start_streaming(
+        slf: Py<Self>,
+        py: Python<'_>,
+        to: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<crate::notifications::PySubscription> {
+        crate::notifications::start_streaming(py, &slf, to)
+    }
+
+    /// Subscribe to the parts of the growing data object at `uri` (GrowingObjectNotification):
+    /// the parts that appear, change, are deleted or replaced go to `to`, as for `subscribe`.
+    /// `with_data` asks each notification to carry the parts' data; `format` is one the session
+    /// agreed. A session without protocol 7 is refused by name.
+    #[pyo3(signature = (uri, *, with_data = false, format = "xml", to = None))]
+    fn subscribe_parts(
+        slf: Py<Self>,
+        py: Python<'_>,
+        uri: &str,
+        with_data: bool,
+        format: &str,
+        to: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<crate::notifications::PySubscription> {
+        crate::notifications::subscribe_parts(py, &slf, uri, with_data, format, to)
+    }
+
+    /// A dataspace into a directory, one file per object, reconnecting when the connection falls
+    /// (`retp etp download`). The files already there are the journal: call it again and it goes on
+    /// where it stopped (`overwrite=True` writes them again). Returns `{"listed", "written",
+    /// "already_there", "failed", "unnamed", "listing_cut_short", "setbacks", "complete"}`: check
+    /// `complete`. A run that stops raises, and the files written stay.
+    #[pyo3(signature = (dataspace, directory, *, types = None, format = "xml", batch = 50, overwrite = false, retries = 3))]
+    #[allow(clippy::too_many_arguments)]
+    fn download<'py>(
+        &self,
+        py: Python<'py>,
+        dataspace: &str,
+        directory: PathBuf,
+        types: Option<Vec<String>>,
+        format: &str,
+        batch: usize,
+        overwrite: bool,
+        retries: u32,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let directory = directory
+            .to_str()
+            .ok_or_else(|| PyValueError::new_err("directory is not a valid text path"))?
+            .to_string();
+        let summary = py
+            .detach(|| {
+                self.session()?.download(
+                    dataspace,
+                    &directory,
+                    types.unwrap_or_default(),
+                    format,
+                    batch,
+                    overwrite,
+                    retries,
+                )
+            })
+            .map_err(failed)?;
+        download_into_py(py, &summary)
+    }
+
     /// Delete objects by URI: `(deleted, errors)`. `deleted` maps each URI
     /// the store deleted to the list of URIs it says it deleted with it
     /// (contained objects included); `errors` maps a URI it did not delete to
@@ -1121,7 +1362,13 @@ impl PySession {
     /// `taken` maps each listed URI to its `storeLastWrite`. `types` and
     /// `uris` narrow what is taken; `references` also takes what the kept
     /// objects reference, while the dataspace holds it.
-    #[pyo3(signature = (dataspace = "", *, types = None, uris = None, arrays = true, references = false))]
+    ///
+    /// With `path`, the package is written to disk instead: the archive at `path`, each array
+    /// into the HDF5 file the package names for it, beside the archive (a file name that leaves
+    /// the archive's folder is refused with `LocalError`, and nothing is written). It returns
+    /// `{"epc": path, "arrays": [files written], "objects", "left_out", "taken"}`.
+    #[pyo3(signature = (dataspace = "", *, types = None, uris = None, arrays = true, references = false, path = None))]
+    #[allow(clippy::too_many_arguments)]
     fn download_epc<'py>(
         &self,
         py: Python<'py>,
@@ -1130,6 +1377,7 @@ impl PySession {
         uris: Option<Vec<String>>,
         arrays: bool,
         references: bool,
+        path: Option<PathBuf>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let wanted = Wanted {
             types: types.unwrap_or_default(),
@@ -1137,6 +1385,16 @@ impl PySession {
             arrays,
             references,
         };
+        if let Some(path) = path {
+            let path = path
+                .to_str()
+                .ok_or_else(|| PyValueError::new_err("path is not a valid text path"))?
+                .to_string();
+            let (packed, saved) = py
+                .detach(|| self.session()?.download_epc_to(dataspace, &wanted, &path))
+                .map_err(failed)?;
+            return saved_into_py(py, &packed, &saved);
+        }
         let packed = py
             .detach(|| self.session()?.download_epc(dataspace, &wanted))
             .map_err(failed)?;
@@ -1223,7 +1481,7 @@ fn plan_push<'py>(
 /// A push's report, raising when it is not complete.
 fn pushed(py: Python<'_>, report: PushReport) -> PyResult<Bound<'_, PyDict>> {
     let as_dict = report_into_py(py, &report)?;
-    if report.complete() {
+    if report.complete {
         return Ok(as_dict);
     }
     let why = match (&report.stopped, report.left_out.len()) {

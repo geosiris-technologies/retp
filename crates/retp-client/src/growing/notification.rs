@@ -99,6 +99,7 @@ impl PartSubscription {
 
 /// One thing the store said on its own about parts, typed (§12.3).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PartNotification {
     /// Parts were added or updated (`PartsChanged`, §12.3.3): a store sends
     /// one for the parts a `PutParts` inserted and another for the ones it
@@ -132,7 +133,9 @@ pub enum PartNotification {
     },
     /// A range of parts was deleted and replaced (`PartsReplacedByRange`,
     /// §12.3.6): one message for the whole range, never one `PartsChanged`
-    /// per part.
+    /// per part. The message is multipart: a replacement sent in several
+    /// messages comes as **one** notification, its `parts` all the messages'
+    /// in order, once the last is in (joined by the engine, `Engine::gather`).
     PartsReplacedByRange {
         /// The growing data object.
         uri: String,

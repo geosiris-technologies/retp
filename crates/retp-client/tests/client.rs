@@ -328,6 +328,47 @@ impl Handler for Store {
             };
             let out = responder.wire().notify(&data).unwrap();
             responder.send(out);
+            // A range replaced (§19.3.7, multipart): channel 8 is told in
+            // three messages, channel 10 in one.
+            for (channel, messages) in [(8_i64, 3_i64), (10, 1)] {
+                if !request.channels.values().any(|c| c.channel_id == channel) {
+                    continue;
+                }
+                let replaced = |k: i64| retp_types::protocol::channel_subscribe::RangeReplaced {
+                    change_time: 50,
+                    channel_ids: vec![channel],
+                    changed_interval: retp_types::datatypes::object::IndexInterval {
+                        start_index: retp_types::datatypes::IndexValue {
+                            item: retp_types::datatypes::IndexValueItem::Long(100),
+                        },
+                        end_index: retp_types::datatypes::IndexValue {
+                            item: retp_types::datatypes::IndexValueItem::Long(200),
+                        },
+                        uom: "s".into(),
+                        depth_datum: String::new(),
+                    },
+                    data: vec![data_item(channel, 100 + k, k as f64)],
+                };
+                if messages == 1 {
+                    let out = responder.wire().notify(&replaced(0)).unwrap();
+                    responder.send(out);
+                    continue;
+                }
+                let mut multipart = responder
+                    .wire()
+                    .begin(21, false, retp_proto::wire::Options::default());
+                let mut out = Vec::new();
+                for k in 0..messages - 1 {
+                    out.push(responder.wire().part(&mut multipart, &replaced(k)).unwrap());
+                }
+                out.extend(
+                    responder
+                        .wire()
+                        .last(&mut multipart, &replaced(messages - 1))
+                        .unwrap(),
+                );
+                responder.send_all(out);
+            }
             return Ok(Handled::Answered);
         }
         if let Message::UnsubscribeChannels(request) = message {
@@ -5264,6 +5305,74 @@ fn channels_are_described_subscribed_and_their_data_read_apart() {
 
     let stopped = unsubscribe_channels(&mut client, &[7]).unwrap();
     assert_eq!(stopped, [Ok(())]);
+}
+
+/// **A range replaced in several messages is one event** (21, §19.3.7,
+/// p. 365): the multipart `RangeReplaced` carries the data of the replaced
+/// range across all its messages, so applying each message as a replacement
+/// erases the one before. A replacement in three messages is read once with
+/// the three data items in order; one in a single message is read as it
+/// always was.
+/// Break it: in `Engine::gather` (retp-client), let a `Continues` part pass
+/// through instead of joining it - three events come, each with one item,
+/// and the match below fails. Or drop the `Opens` arm's hold: the first
+/// part comes alone.
+#[test]
+fn a_range_replaced_in_several_messages_is_read_as_one_event() {
+    use retp_client::channels::{CHANNEL_SUBSCRIBE, ChannelEvent, channel_events, subscribe_channels};
+    use retp_types::datatypes::channel_data::ChannelSubscribeInfo;
+    let mut client = open(false, None);
+    let info = |channel_id| ChannelSubscribeInfo {
+        channel_id,
+        data_changes: true,
+        ..Default::default()
+    };
+    let subscribed = subscribe_channels(&mut client, &[info(8), info(10)]).unwrap();
+    assert_eq!(subscribed, [Ok(()), Ok(())]);
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        client.idle(std::time::Duration::from_millis(10)).unwrap();
+        events.extend(channel_events(&mut client, CHANNEL_SUBSCRIBE).unwrap());
+    }
+    match events.as_slice() {
+        [
+            ChannelEvent::Data(_),
+            ChannelEvent::RangeReplaced {
+                channel_ids: many,
+                data: joined,
+                change_time: 50,
+                ..
+            },
+            ChannelEvent::RangeReplaced {
+                channel_ids: one,
+                data: alone,
+                ..
+            },
+        ] => {
+            assert_eq!(many, &[8]);
+            assert_eq!(
+                joined
+                    .iter()
+                    .map(|d| (d.channel_id, d.value.clone()))
+                    .collect::<Vec<_>>(),
+                (0..3)
+                    .map(|k| (
+                        8,
+                        DataValue {
+                            item: DataValueItem::Double(k as f64)
+                        }
+                    ))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(one, &[10]);
+            assert_eq!(alone.len(), 1);
+        }
+        other => panic!("the replacements came as {other:?}"),
+    }
+    assert!(
+        client.unsolicited().is_empty(),
+        "a part of the replacement went with the unsolicited"
+    );
 }
 
 /// **A stream is started with a message that expects no answer** (1):

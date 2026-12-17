@@ -165,6 +165,52 @@ fn deleted_and_replaced_parts_are_heard_by_name() {
     }
 }
 
+/// §12.3.6 (p. 282): `PartsReplacedByRange` is multipart, and with
+/// `includeObjectData` each message carries replacement parts, so the
+/// replacement is **all** the messages' parts. A replacement in three
+/// messages is heard once, with the three parts in order; one in a single
+/// message is heard unchanged.
+/// Break: in `Engine::gather` (retp-client), let a `Continues` part pass
+/// through instead of joining it - three notifications come, each with one
+/// part, and the first assertion fails.
+#[test]
+fn a_range_replaced_in_several_messages_is_heard_once_with_all_its_parts() {
+    let (hub, _writer, mut watcher) = writer_and_watcher(true);
+    let range = md_interval(2000.0, 3000.0, "ft", "");
+    let piece = |uid: &str, min: f64| PartsReplacedByRange {
+        uri: GROWN.into(),
+        request_uuid: WATCH,
+        change_time: T0 + 9,
+        deleted_interval: range.clone(),
+        include_overlapping_intervals: false,
+        format: "xml".into(),
+        parts: vec![part(uid, min, min + 100.0)],
+    };
+    hub.tell(
+        GROWN,
+        Pushed::ReplacedInParts(vec![piece("x", 2000.0), piece("y", 2100.0), piece("z", 2200.0)]),
+    );
+    hub.tell(GROWN, Pushed::Replaced(piece("solo", 2500.0)));
+    let events = heard(&mut watcher, 2);
+    match events.as_slice() {
+        [
+            PartNotification::PartsReplacedByRange {
+                parts: joined,
+                deleted_interval,
+                subscription,
+                ..
+            },
+            PartNotification::PartsReplacedByRange { parts: alone, .. },
+        ] => {
+            assert_eq!(uids(joined), ["x", "y", "z"]);
+            assert_eq!(deleted_interval, &range);
+            assert_eq!(*subscription, WATCH);
+            assert_eq!(uids(alone), ["solo"]);
+        }
+        other => panic!("expected two PartsReplacedByRange, got {other:?}"),
+    }
+}
+
 /// §12.2.1.2 point 4 and §12.2.2 row 17: the store ends a subscription on
 /// its own - the object deleted - with a reason; nothing comes after.
 /// Break: in `PartNotification::of`, drop the `PartSubscriptionEnded` arm -

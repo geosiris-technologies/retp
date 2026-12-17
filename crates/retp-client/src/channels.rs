@@ -40,6 +40,9 @@ pub enum ChannelEvent {
     /// its data items carry, and what they are.
     Metadata(Vec<ChannelMetadataRecord>),
     /// Values already sent were replaced over an interval (21, §19.3.7).
+    /// A replacement sent in several messages comes as **one** event, its
+    /// data all the parts' in order, once the last part is in: the engine
+    /// joins them (`Engine::gather`) before this type sees them.
     RangeReplaced {
         /// When, by the store's clock.
         change_time: i64,

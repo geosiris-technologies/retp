@@ -30,7 +30,7 @@ use retp_proto::capabilities::Value as CapabilityValue;
 use retp_proto::capabilities::names;
 use retp_proto::connection::{Connection, Declined, Handled, Handler, Responder};
 use retp_proto::negotiate::{Offer, ProtocolOffer};
-use retp_proto::wire::{Body, Delivery, EtpError};
+use retp_proto::wire::{Body, Delivery, EtpError, Options};
 use retp_types::datatypes::channel_data::{ChannelIndexKind, IndexDirection, IndexMetadataRecord};
 use retp_types::datatypes::object::{
     DataObject, IndexInterval, ObjectChangeKind, ObjectPart, PartsMetadataInfo, Resource,
@@ -89,6 +89,9 @@ enum Pushed {
     Changed(PartsChanged),
     Deleted(PartsDeleted),
     Replaced(PartsReplacedByRange),
+    /// One replacement sent as a multipart message (§12.3.6), one entry per
+    /// message.
+    ReplacedInParts(Vec<PartsReplacedByRange>),
     Ended(PartSubscriptionEnded),
 }
 
@@ -156,6 +159,7 @@ impl Hub {
                 Pushed::Changed(m) => m.request_uuid = sub.uuid,
                 Pushed::Deleted(m) => m.request_uuid = sub.uuid,
                 Pushed::Replaced(m) => m.request_uuid = sub.uuid,
+                Pushed::ReplacedInParts(ms) => ms.iter_mut().for_each(|m| m.request_uuid = sub.uuid),
                 Pushed::Ended(m) => m.request_uuid = sub.uuid,
             }
             Some(one)
@@ -192,13 +196,25 @@ impl Hub {
             .unwrap_or_default();
         pending
             .into_iter()
-            .filter_map(|pushed| match pushed {
-                Pushed::Changed(m) => server.notify(&m).ok(),
-                Pushed::Deleted(m) => server.notify(&m).ok(),
-                Pushed::Replaced(m) => server.notify(&m).ok(),
-                Pushed::Ended(m) => server.notify(&m).ok(),
+            .flat_map(|pushed| -> Vec<Vec<u8>> {
+                match pushed {
+                    Pushed::Changed(m) => server.notify(&m).ok().map(|out| out.bytes).into_iter().collect(),
+                    Pushed::Deleted(m) => server.notify(&m).ok().map(|out| out.bytes).into_iter().collect(),
+                    Pushed::Replaced(m) => server.notify(&m).ok().map(|out| out.bytes).into_iter().collect(),
+                    Pushed::Ended(m) => server.notify(&m).ok().map(|out| out.bytes).into_iter().collect(),
+                    Pushed::ReplacedInParts(messages) => {
+                        let mut multipart = server.wire().begin(7, false, Options::default());
+                        let (last, rest) = messages.split_last().expect("a multipart has parts");
+                        let mut bytes = Vec::new();
+                        for message in rest {
+                            bytes.push(server.wire().part(&mut multipart, message).unwrap().bytes);
+                        }
+                        let closing = server.wire().last(&mut multipart, last).unwrap();
+                        bytes.extend(closing.into_iter().map(|out| out.bytes));
+                        bytes
+                    }
+                }
             })
-            .map(|out| out.bytes)
             .collect()
     }
 }

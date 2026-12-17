@@ -11,11 +11,13 @@
 //! `h5wasm` in a front end.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use energyml_core::identifiers::EtpUri;
 use energyml_core::identity;
 use energyml_core::registry::{DynObject, Registry};
-use energyml_storage::array::{ArrayLocation, ArrayValues, ProxyTarget, locate_with};
+use energyml_storage::array::{ArrayData, ArrayLocation, ArrayMetadata, ArrayValues, ProxyTarget, locate_with};
+use energyml_storage::backend::ArrayBackend;
 use energyml_storage::epc::core_props::CoreProperties;
 use energyml_storage::epc::write::{Package, write_package};
 use retp_client::asynchronous::{get_data_objects_in_batches, list_resources, read_regions};
@@ -497,4 +499,87 @@ fn client_now() -> i64 {
     {
         0
     }
+}
+
+/// What [`save`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// The archive.
+    pub epc: PathBuf,
+    /// The file each array went into, in the order of [`Packed::arrays`] (one
+    /// entry per array, so the same file can appear several times).
+    pub arrays: Vec<PathBuf>,
+}
+
+/// The storage array a [`PackedArray`] is, for a backend that writes it.
+pub fn packed_array_data(array: &PackedArray) -> ArrayData {
+    ArrayData {
+        metadata: ArrayMetadata::new(
+            array.dimensions.iter().map(|d| *d as i64).collect(),
+            array.values.element_type().to_string(),
+        ),
+        values: array.values.clone(),
+    }
+}
+
+/// A package to disk: the archive at `path`, and each array into the file the
+/// package names for it (`PackedArray::file`), **beside the archive** - the
+/// way a reader resolves the relationship of an EPC part (the file is relative
+/// to the archive's folder). `write_array` does the writing of one array into
+/// one file (HDF5 needs a native library this crate does not carry; a caller
+/// passes what it has: [`save_with`] for an `ArrayBackend`).
+///
+/// Refused by name before anything is written: a file name that is absolute or
+/// climbs out of the archive's folder (`..`) - the name comes from an object
+/// the server sent, and a server does not choose where on disk a download
+/// writes. Parent folders are created. An array that fails to write stops the
+/// save with its path in the message; what was written stays (a half-written
+/// package is the caller's to see, the archive being written **first** so that
+/// it names what is missing).
+pub fn save<W>(packed: &Packed, path: &Path, mut write_array: W) -> Result<Saved, String>
+where
+    W: FnMut(&Path, &PackedArray) -> Result<(), String>,
+{
+    let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut files = Vec::with_capacity(packed.arrays.len());
+    for array in &packed.arrays {
+        let name = Path::new(&array.file);
+        let escapes = name.is_absolute()
+            || name.has_root()
+            || name
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir));
+        if array.file.is_empty() || escapes {
+            return Err(format!(
+                "the array {} names the file `{}`, which is not a path below the archive's folder: refused",
+                array.path, array.file
+            ));
+        }
+        files.push(folder.join(name));
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|why| format!("creating {}: {why}", parent.display()))?;
+    }
+    std::fs::write(path, &packed.epc).map_err(|why| format!("writing {}: {why}", path.display()))?;
+    for (array, file) in packed.arrays.iter().zip(&files) {
+        if let Some(parent) = file.parent() {
+            std::fs::create_dir_all(parent).map_err(|why| format!("creating {}: {why}", parent.display()))?;
+        }
+        write_array(file, array)
+            .map_err(|why| format!("writing {} in {}: {why}", array.path, file.display()))?;
+    }
+    Ok(Saved {
+        epc: path.to_path_buf(),
+        arrays: files,
+    })
+}
+
+/// [`save`] with an array backend (`Hdf5Backend` for a package whose arrays
+/// are HDF5): each array is written by `backend.write`.
+pub fn save_with<B: ArrayBackend>(packed: &Packed, path: &Path, backend: &B) -> Result<Saved, String> {
+    save(packed, path, |file, array| {
+        backend
+            .write(file, &array.path, &packed_array_data(array))
+            .map_err(|why| why.to_string())
+    })
 }

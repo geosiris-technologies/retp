@@ -54,7 +54,7 @@ use retp_types::datatypes::AnyLogicalArrayType;
 use retp_types::datatypes::data_array_types::DataArrayIdentifier;
 
 use crate::discovery::logical_symbol;
-use crate::push::to_wire;
+use crate::convert::arrays::to_wire;
 use crate::{DEFAULT_MESSAGE, EtpStore, element_type, remote};
 
 /// Every logical array type, to find one by the word ETP spells it with

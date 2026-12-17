@@ -62,11 +62,9 @@ fn run(count: u64, batch: usize, rewrite: u64) -> Run {
     ];
 
     let plan = Plan::default();
-    let options = WriterOptions {
-        batch_size: batch,
-        poll: Duration::from_millis(1),
-        ..WriterOptions::default()
-    };
+    let mut options = WriterOptions::default();
+    options.batch_size = batch;
+    options.poll = Duration::from_millis(1);
     let mut sent = Vec::new();
     let mut writer = GrowingWriter::new(TRAJECTORY, options);
     let report = writer.run(

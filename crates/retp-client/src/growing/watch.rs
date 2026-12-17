@@ -40,6 +40,7 @@ use crate::{ClientError, Clock, SystemClock};
 
 /// Which protocol a watch listens with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Via {
     /// GrowingObjectNotification (7): the parts, pushed.
     Parts,
@@ -77,6 +78,7 @@ impl WatchOptions {
 
 /// One thing a watch heard.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum WatchEvent {
     /// A notification of protocol 7.
     Parts(PartNotification),

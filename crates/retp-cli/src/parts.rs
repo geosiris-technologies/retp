@@ -321,17 +321,16 @@ pub fn put(session: &mut Session, args: &PutPartsArgs) -> Result<bool> {
             }
         }
     }
-    let options = WriterOptions {
-        format: args.rows.format.clone(),
-        batch_size: args.batch_size.max(1),
-        batch_wait: seconds(args.batch_wait, "--batch-wait")?,
-        period: seconds(args.period, "--period")?,
-        idle_timeout: optional_seconds(args.idle_timeout, "--idle-timeout")?,
-        max_parts: args.max_parts,
-        max_duration: optional_seconds(args.max_seconds, "--max-seconds")?,
-        keep_going: args.keep_going,
-        ..WriterOptions::default()
-    };
+    // `WriterOptions` is `#[non_exhaustive]`: set the fields on its default.
+    let mut options = WriterOptions::default();
+    options.format = args.rows.format.clone();
+    options.batch_size = args.batch_size.max(1);
+    options.batch_wait = seconds(args.batch_wait, "--batch-wait")?;
+    options.period = seconds(args.period, "--period")?;
+    options.idle_timeout = optional_seconds(args.idle_timeout, "--idle-timeout")?;
+    options.max_parts = args.max_parts;
+    options.max_duration = optional_seconds(args.max_seconds, "--max-seconds")?;
+    options.keep_going = args.keep_going;
     let mut writer = GrowingWriter::new(&args.uri, options);
     if let Some(path) = &args.journal {
         if args.resume {
@@ -418,6 +417,9 @@ fn write_from<L: LineSource>(
             format!("part {uid} refused: error {}: {}", error.code, error.message)
         }
         Stop::Failed(why) => why.clone(),
+        // `Stop` is `#[non_exhaustive]`: a reason this build does not know is
+        // said as it is, never as a clean end.
+        other => format!("{other:?}"),
     };
     eprintln!(
         "{} part(s) sent in {} message(s): {} acknowledged, {} refused, {} left out; stopped: {why}",
@@ -664,6 +666,7 @@ pub fn watch(session: &mut Session, args: &WatchPartsArgs) -> Result<bool> {
         match watcher.via() {
             Via::Parts => "GrowingObjectNotification (7)",
             Via::Store => "StoreNotification (5)",
+            _ => "a protocol this build does not name",
         },
         uuid_text(&watcher.subscription())
     );

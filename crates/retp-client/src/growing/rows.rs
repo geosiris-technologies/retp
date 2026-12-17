@@ -54,6 +54,7 @@ impl NewPart {
 
 /// How a row becomes a part.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum PartsFrom {
     /// The row carries the part's XML (`{"uid": ..., "xml": ..., "index":
     /// ...}` in JSON Lines, or a line of XML whose root element has a `uid`
@@ -66,6 +67,7 @@ pub enum PartsFrom {
 
 /// How the rows are written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RowFormat {
     /// One JSON object per line - or, with [`PartsFrom::Xml`], one line of
     /// XML.

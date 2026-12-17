@@ -30,7 +30,9 @@ use retp_types::datatypes::object::ObjectPart;
 use super::journal::{ReceivedRecord, SentRecord};
 
 /// One disagreement between the sources.
+/// New kinds of disagreement may be added: match with a `_` arm.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Discrepancy {
     /// The store refused a part the writer sent.
     Refused {

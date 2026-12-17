@@ -347,11 +347,9 @@ fn scenarios(
     let a = listen(server, uri, "A", true, journals.clone())?;
     let b = listen(server, uri, "B", false, journals.clone())?;
 
-    let options = WriterOptions {
-        batch_size: batch.max(1),
-        period,
-        ..WriterOptions::default()
-    };
+    let mut options = WriterOptions::default();
+    options.batch_size = batch.max(1);
+    options.period = period;
     let mut writer = GrowingWriter::new(uri, options);
     if let Some(dir) = &journals {
         let path = dir.join("sent.jsonl");

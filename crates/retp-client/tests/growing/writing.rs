@@ -37,11 +37,10 @@ fn sections(count: usize) -> Vec<NewPart> {
 }
 
 fn options(batch_size: usize) -> WriterOptions {
-    WriterOptions {
-        batch_size,
-        poll: Duration::from_millis(1),
-        ..WriterOptions::default()
-    }
+    let mut options = WriterOptions::default();
+    options.batch_size = batch_size;
+    options.poll = Duration::from_millis(1);
+    options
 }
 
 /// The CSV row of a station and its JSON Lines row are the same part: the
@@ -189,10 +188,8 @@ fn a_second_run_skips_what_the_journal_says_was_acknowledged() {
     let (mut client, puts) = open(None);
     put_growing_headers(&mut client, &[header(false)]).unwrap();
     let path = scratch("resume.jsonl");
-    let first = WriterOptions {
-        max_parts: Some(2),
-        ..options(1)
-    };
+    let mut first = options(1);
+    first.max_parts = Some(2);
     let mut writer = GrowingWriter::new(GROWN, first).journal(Journal::create(&path).unwrap());
     let report = writer.run(&mut client, &mut FromParts(sections(5).into_iter()), &mut |_| {});
     assert_eq!((report.stopped.clone(), report.sent), (Stop::MaxParts, 2));

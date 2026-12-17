@@ -54,6 +54,7 @@ pub enum Polled<T> {
 
 /// Why a source could not give.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SourceFault {
     /// Reading failed.
     Io(String),
@@ -242,7 +243,10 @@ impl Listen for crate::native::Remote {
 }
 
 /// How a writer batches and paces.
+/// Built from [`WriterOptions::default`], then each field set: a field may be
+/// added.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct WriterOptions {
     /// The format of the parts - one the session agreed.
     pub format: String,
@@ -283,6 +287,7 @@ impl Default for WriterOptions {
 
 /// Why a writer stopped.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Stop {
     /// The source ended, and everything taken from it was sent.
     SourceEnded,
@@ -315,7 +320,9 @@ impl Stop {
 }
 
 /// What a writer did.
+/// Made by the writer only, never by the caller: a field may be added.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct WriteReport {
     /// Parts sent.
     pub sent: usize,

@@ -37,7 +37,7 @@ use retp_client::notifications::{Watch, uuid_text};
 use retp_proto::connection::Event;
 
 use crate::bindings::{PySession, failed};
-use crate::lifecycle::{Attempt, end_once};
+use crate::lifecycle::{Attempt, attempt_of, end_once};
 use crate::session::{Failure, Kind, parse_scope};
 use crate::streams::{self, Ending};
 
@@ -249,6 +249,11 @@ impl PySubscription {
     /// `UnsubscribePartNotification`, by its kind) and its route. Closing twice does nothing. A
     /// refusal by the server is raised as `ServerError`.
     ///
+    /// On a session that was closed, or whose connection is gone (an earlier connection that a
+    /// reconnecting push replaced), the subscription ended with it: `close()` marks it closed
+    /// and raises `ConnectionLost` for a closed session (and does nothing, quietly, for a stale
+    /// subscription); leaving a `with` block never raises for it.
+    ///
     /// A close that could not be made (`SessionBusy`: another thread is using the session)
     /// leaves the subscription open, and `closed` says so: call `close()` again. Once the
     /// request was made the route is gone whatever the server answered (the library's rule),
@@ -261,9 +266,9 @@ impl PySubscription {
             let session: &PySession = &guard;
             let outcome =
                 py.detach(|| session.with_live("ending a subscription", |live| streams::end(live, &ending)));
-            match outcome {
-                Err(not_made) => Attempt::NotMade(failed(not_made)),
-                Ok(made) => Attempt::Made(made.map_err(failed)),
+            match attempt_of(outcome) {
+                Attempt::NotMade(not_made) => Attempt::NotMade(failed(not_made)),
+                Attempt::Made(made) => Attempt::Made(made.map_err(failed)),
             }
         })
     }
@@ -307,6 +312,10 @@ impl PySubscription {
         let in_flight = args.get_item(0).is_ok_and(|kind| !kind.is_none());
         match self.close(py) {
             Err(error) if in_flight => drop(error),
+            // The session was closed first (the usual order of two nested `with` blocks is the
+            // other one, but a caller may close the session by hand): the subscription ended
+            // with it, and leaving the block must not raise for that.
+            Err(error) if error.is_instance_of::<crate::bindings::ConnectionLost>(py) => drop(error),
             other => other?,
         }
         Ok(false)

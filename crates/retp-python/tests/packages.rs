@@ -241,3 +241,29 @@ fn a_download_that_stopped_says_what_was_written_before() {
     assert_eq!(failure.kind, Kind::Local);
     assert!(failure.message.contains("disk full"), "{}", failure.message);
 }
+
+/// What `Incomplete` says of a download that is not complete: the counts, and every reason.
+/// Break: leave the cut-short listing out of `incomplete_words` - the second assertion fails.
+#[test]
+fn an_incomplete_download_says_why_in_words() {
+    let report = DownloadReport {
+        listed: 4,
+        written: 2,
+        already_there: 1,
+        failed: vec![(
+            "eml:///dataspace('d')/x.A(1)".into(),
+            ErrorInfo {
+                message: "gone".into(),
+                code: 11,
+            },
+        )],
+        listing_cut_short: Some(ErrorInfo {
+            message: "too busy".into(),
+            code: 6,
+        }),
+        ..DownloadReport::default()
+    };
+    let words = DownloadSummary::of(report, Vec::new()).incomplete_words();
+    assert!(words.contains("2 of 4") && words.contains("1 object(s)"), "{words}");
+    assert!(words.contains("listing was cut short: too busy"), "{words}");
+}

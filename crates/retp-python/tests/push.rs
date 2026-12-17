@@ -371,3 +371,20 @@ fn resume_session_is_the_connectors_ask_and_needs_reconnect() {
     assert_eq!(refused.kind, Kind::BadArgument);
     assert!(refused.message.contains("reconnect"), "{}", refused.message);
 }
+
+/// `format=` is the word every other call uses; `json=True` stays, deprecated, and the two
+/// together are refused by name.
+/// Break: drop the `(Some(_), Some(_))` arm of `push_format` - the refusal assertion fails.
+#[test]
+fn the_push_format_is_a_word_and_the_old_json_flag_is_deprecated() {
+    use retp_python::session::push_format;
+    let plain = push_format(None, None).unwrap();
+    assert!(!plain.json && !plain.deprecated_json);
+    assert!(push_format(Some("json"), None).unwrap().json);
+    assert!(!push_format(Some("xml"), None).unwrap().json);
+    let old = push_format(None, Some(true)).unwrap();
+    assert!(old.json && old.deprecated_json);
+    let both = push_format(Some("json"), Some(true)).unwrap_err();
+    assert_eq!(both.kind, Kind::BadArgument);
+    assert_eq!(push_format(Some("yaml"), None).unwrap_err().kind, Kind::BadArgument);
+}

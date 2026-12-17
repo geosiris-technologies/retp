@@ -35,6 +35,17 @@ pub enum Ending<R = RouteId> {
 
 /// What kind of subscription it is, as Python names it (`Subscription.kind`).
 impl<R> Ending<R> {
+    /// The route the subscription was made on.
+    pub fn route(&self) -> &R {
+        match self {
+            Ending::Notifications(_, route)
+            | Ending::Channels(_, route)
+            | Ending::Streaming(route)
+            | Ending::Parts(_, route)
+            | Ending::Session(route) => route,
+        }
+    }
+
     /// `notifications`, `channels`, `streaming`, `parts` or `session`.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -165,9 +176,28 @@ pub fn unsubscribed_channels(outcomes: Vec<Result<(), ErrorInfo>>, ids: &[i64]) 
     }
 }
 
+/// End `ending` with `end` - unless its route is not one of the session's own (`owns` says), which
+/// means the subscription was made on an **earlier connection** of the same `Session` (a push that
+/// reconnects replaces the connection). The route numbers restart in each connection, so ending it
+/// on the new one would remove the route of a *different* subscription; and the subscription died
+/// with its connection, so there is nothing to tell the store. It counts as ended, and nothing is
+/// sent.
+pub fn end_unless_stale<R: Copy>(
+    ending: &Ending<R>,
+    owns: impl FnOnce(R) -> bool,
+    end: impl FnOnce() -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    if owns(*ending.route()) { end() } else { Ok(()) }
+}
+
 /// End a subscription on its live session: the library's ending of its kind. The route is removed
-/// whatever the store answers; the store's refusal, or the session's failure, is returned.
+/// whatever the store answers; the store's refusal, or the session's failure, is returned. A
+/// subscription of an earlier connection is ended without a request ([`end_unless_stale`]).
 pub fn end(live: &LiveSession, ending: &Ending) -> Result<(), Failure> {
+    end_unless_stale(ending, |route| live.owns(route), || end_on(live, ending))
+}
+
+fn end_on(live: &LiveSession, ending: &Ending) -> Result<(), Failure> {
     match ending {
         Ending::Notifications(uuid, route) => live
             .unsubscribe_from(*uuid, *route)?

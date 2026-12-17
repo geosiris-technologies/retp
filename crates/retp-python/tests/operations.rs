@@ -20,8 +20,8 @@ use retp_proto::negotiate::{Offer, ProtocolOffer};
 use retp_proto::wire::{Body, Delivery, EtpError};
 use retp_python::session::{
     CustomValue, Kind, array_infos, channels, commit, create_dataspaces, dataspace_row, dataspaces_to_put,
-    delete_objects, open_transaction, pack_dataspace, ranges, ranges_from_json, remove_dataspaces, rollback,
-    supported_types,
+    delete_objects, open_transaction, pack_dataspace, ranges, ranges_from_json, read_objects, remove_dataspaces,
+    rollback, supported_types,
 };
 use retp_types::datatypes::channel_data::{ChannelMetadataRecord, DataItem};
 use retp_types::datatypes::data_array_types::DataArrayMetadata;
@@ -419,6 +419,21 @@ fn deleting_nothing_or_the_same_uri_twice_is_refused_before_anything_leaves() {
     assert_eq!(seen(&shared).prune_contained, None, "nothing was sent");
 }
 
+/// `get_objects([a, a])` put `a` in the objects **and** in the errors: the plural reads refuse a
+/// repeat like the writes do, before anything is sent, by the one rule (`refuse_repeated`).
+/// Break: take the `refuse_repeated` call out of `read_objects` - the request goes to the server,
+/// which does not answer the way a refusal does, and the kind assertion fails.
+#[test]
+fn reading_the_same_uri_twice_or_nothing_is_refused_before_anything_leaves() {
+    let (mut client, _) = session();
+    let registry = energyml_schemas::all();
+    let twice = read_objects(&mut client, &registry, &texts(&[KEPT, KEPT])).expect_err("twice");
+    assert_eq!(twice.kind, Kind::BadArgument);
+    assert!(twice.message.contains("twice"), "{}", twice.message);
+    let nothing = read_objects(&mut client, &registry, &[]).expect_err("nothing");
+    assert_eq!(nothing.kind, Kind::BadArgument);
+}
+
 // ---- dataspaces ------------------------------------------------------------
 
 #[test]
@@ -610,7 +625,9 @@ fn array_types_are_named_as_the_etp_schema_names_them_and_as_the_store_stated_th
 #[test]
 fn supported_types_come_with_their_counts() {
     let (mut client, _) = session();
-    let rows = supported_types(&mut client, "demo", "targets", true, false).expect("listed");
+    let listing = supported_types(&mut client, "demo", "targets", true, false).expect("listed");
+    assert!(listing.ended_by.is_none(), "an answer that ended normally is the whole list");
+    let rows = listing.items;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].data_object_type, "resqml20.obj_LocalDepth3dCrs");
     assert_eq!(rows[0].object_count, Some(2));
@@ -619,11 +636,15 @@ fn supported_types_come_with_their_counts() {
 }
 
 #[test]
-fn a_supported_type_list_cut_short_is_refused_and_a_scope_other_than_sources_or_targets_is_not_sent() {
+fn a_supported_type_list_cut_short_says_so_and_a_scope_other_than_sources_or_targets_is_not_sent() {
     let (mut client, _) = session();
-    let cut = supported_types(&mut client, "refused", "targets", false, false).expect_err("cut short");
+    // Break: have `supported_types` drop the library's `ended_by` (`ended_by: None`) - the list
+    // then reads as whole, and the bridge would return it instead of raising `Incomplete`.
+    let listing = supported_types(&mut client, "refused", "targets", false, false).expect("answered");
+    let cut = listing.ended_by.expect("cut short");
     assert_eq!(cut.kind, Kind::Server);
     assert_eq!(cut.code, Some(EtpError::EREQUEST_DENIED.code()));
+    assert!(cut.message.contains("cut short"), "{}", cut.message);
     let wrong = supported_types(&mut client, "demo", "self", false, false).expect_err("self");
     assert_eq!(wrong.kind, Kind::NotSent, "{}", wrong.message);
     let unknown = supported_types(&mut client, "demo", "everything", false, false).expect_err("no scope");

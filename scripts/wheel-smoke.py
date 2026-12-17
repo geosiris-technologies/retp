@@ -268,11 +268,14 @@ for name in (
     "TimedOut",
     "AnswerRefused",
     "LocalError",
+    "Incomplete",
     "PushIncomplete",
 ):
     check(issubclass(getattr(retp, name), retp.RetpError), f"{name} is a RetpError")
 check(issubclass(retp.OutcomeUnknown, retp.ConnectionLost), "OutcomeUnknown is a ConnectionLost")
 check(issubclass(retp.SessionBusy, retp.NotSent), "SessionBusy is a NotSent")
+check(issubclass(retp.PushIncomplete, retp.Incomplete), "PushIncomplete is an Incomplete")
+check(hasattr(retp, "Subscription") and hasattr(retp.session, "Subscription"), "Subscription is exported")
 check(issubclass(retp.RetpError, Exception), "RetpError is an Exception")
 
 # Refusals made by the Rust code before anything is sent.
@@ -288,6 +291,17 @@ check(err is not None and "at_once" in str(err), "at_once=0 is refused (ValueErr
 
 err = raised(lambda: retp.connect("wss://etp.example.org/", token="Bearer s3cret value"), ValueError)
 check(err is not None and "s3cret" not in str(err), "a bad token is refused without being echoed (ValueError)")
+
+# A URL that carries credentials is refused by name, without repeating them.
+err = raised(lambda: retp.connect("wss://someone:pa55word@etp.example.org/"), ValueError)
+check(err is not None and "pa55word" not in str(err), "a URL with credentials is refused without echoing them (ValueError)")
+
+# `format=` and the deprecated `json=` together are refused; a path-like is accepted as a path.
+import pathlib
+err = raised(lambda: retp.plan_push("in.epc", "demo", format="json", json=True), ValueError)
+check(err is not None and "format" in str(err), "format= together with json= is refused (ValueError)")
+err = raised(lambda: retp.plan_push(pathlib.Path("no-such-package.epc"), "demo"), retp.LocalError)
+check(err is not None and "no-such-package.epc" in str(err), "plan_push takes a path-like (LocalError for a missing package)")
 
 # Wave 3: refusals made before any socket is opened.
 err = raised(lambda: retp.connect("wss://etp.example.org/", headers={"bad name": "v"}), ValueError)

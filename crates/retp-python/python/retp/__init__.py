@@ -22,6 +22,7 @@ from .errors import (
     AnswerRefused,
     AuthorizationNeeded,
     ConnectionLost,
+    Incomplete,
     LocalError,
     NotSent,
     OutcomeUnknown,
@@ -33,12 +34,13 @@ from .errors import (
     TimedOut,
     Unsupported,
 )
-from .session import Session, Transaction
+from .session import Session, Subscription, Transaction
 
 __all__ = [
     "AnswerRefused",
     "AuthorizationNeeded",
     "ConnectionLost",
+    "Incomplete",
     "LocalError",
     "NotSent",
     "OutcomeUnknown",
@@ -48,6 +50,7 @@ __all__ = [
     "Session",
     "SessionBusy",
     "SessionRefused",
+    "Subscription",
     "TimedOut",
     "Transaction",
     "Unsupported",

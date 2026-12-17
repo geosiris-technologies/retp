@@ -151,7 +151,8 @@ class SavedPackage(TypedDict):
     taken: Dict[str, int]
 
 class DownloadReport(TypedDict):
-    """What `Session.download` did. Check `complete`."""
+    """What `Session.download` did. A download that is not complete raises `Incomplete` with this
+    report; the one returned is complete (`complete` is True)."""
 
     listed: int
     written: int
@@ -208,6 +209,9 @@ class ServerInfo(TypedDict):
     protocols: List[ProtocolInfo]
     data_objects: List[str]
     capabilities: Dict[str, Any]
+    warnings: List[str]
+    """What `connect` would warn of for the same arguments: plain text (`ws://`), a certificate
+    that was not checked (`insecure=True`)."""
 
 class DeletedResource(TypedDict):
     uri: str
@@ -247,7 +251,15 @@ class TimedOut(RetpError): ...
 class AnswerRefused(RetpError): ...
 class LocalError(RetpError): ...
 
-class PushIncomplete(RetpError):
+class Incomplete(RetpError):
+    """A call did not go through in full. What it did is real; all of it is in `report`, the
+    dictionary the call returns when it is complete (a download's or a write's report), or what
+    arrived of a list (`{"dataspaces" | "resources" and "edges" | "types" | "parts": ...,
+    "ended_by": Failure}`)."""
+
+    report: Dict[str, Any]
+
+class PushIncomplete(Incomplete):
     report: PushReport
 
 # ---------------------------------------------------------------------------
@@ -284,7 +296,10 @@ class Subscription:
     def closed(self) -> bool: ...
     @property
     def lost(self) -> int: ...
-    def close(self) -> None: ...
+    def close(self) -> None:
+        """End it. On a closed session it raises `ConnectionLost` and marks the subscription
+        closed (it ended with the session); one made on an earlier connection is ended without a
+        request."""
     def get(self, timeout: Optional[float] = None) -> Optional[Dict[str, Any]]: ...
     def __iter__(self) -> "Subscription": ...
     def __next__(self) -> Dict[str, Any]: ...
@@ -299,8 +314,9 @@ class GrowingHeader(TypedDict):
 
 class GrowingWriteReport(TypedDict):
     """What `Session.write_parts` and `write_rows` did. `stopped` is one of `source_ended`,
-    `idle_timeout`, `max_parts`, `max_duration`, `refused`, `failed`, `unknown`. `complete` is
-    true only when the write stopped cleanly and no part was refused."""
+    `idle_timeout`, `max_parts`, `max_duration`, `refused`, `failed`, `unknown`. A write that
+    did not stop cleanly, or had a part refused, raises `Incomplete` with this report; the one
+    returned is complete (`complete` is True)."""
 
     sent: int
     acknowledged: int
@@ -370,7 +386,9 @@ class Session:
     def close(self) -> None: ...
     def __enter__(self) -> "Session": ...
     def __exit__(self, *args: Any) -> bool: ...
-    def dataspaces(self) -> List[Dataspace]: ...
+    def dataspaces(self) -> List[Dataspace]:
+        """Raises `Incomplete` (`report["dataspaces"]`, `report["ended_by"]`) for a list the server
+        cut short."""
     def resources(
         self,
         dataspace: str = "",
@@ -381,7 +399,9 @@ class Session:
         edges: bool = False,
         count: bool = False,
         active_status: Optional[str] = None,
-    ) -> Resources: ...
+    ) -> Resources:
+        """Raises `Incomplete` (`report["resources"]`, `report["edges"]`, `report["ended_by"]`) for
+        a list the server cut short."""
     def get_object(self, uri: str) -> Tuple[Dict[str, Any], List[str]]:
         """`(object, notes)`: `notes` what the tolerant reading assumed, empty when nothing."""
     def get_objects(
@@ -398,7 +418,8 @@ class Session:
         only: Optional[List[str]] = None,
         well_known: bool = False,
         one_by_one: bool = False,
-        json: bool = False,
+        format: Optional[str] = None,
+        json: Optional[bool] = None,
         skip_present: bool = False,
         journal: Union[None, str, "os.PathLike[str]"] = None,
         split: Optional[str] = None,
@@ -413,7 +434,7 @@ class Session:
     ) -> PushReport: ...
     def push_epc(
         self,
-        path: str,
+        path: Union[str, "os.PathLike[str]"],
         dataspace: str,
         *,
         objects_per_island: Optional[int] = None,
@@ -421,7 +442,8 @@ class Session:
         only: Optional[List[str]] = None,
         well_known: bool = False,
         one_by_one: bool = False,
-        json: bool = False,
+        format: Optional[str] = None,
+        json: Optional[bool] = None,
         skip_present: bool = False,
         journal: Union[None, str, "os.PathLike[str]"] = None,
         split: Optional[str] = None,
@@ -500,7 +522,9 @@ class Session:
         scope: str = "targets",
         count: bool = False,
         empty: bool = False,
-    ) -> List[SupportedType]: ...
+    ) -> List[SupportedType]:
+        """Raises `Incomplete` (`report["types"]`, `report["ended_by"]`) for a list the server cut
+        short."""
     def channel_metadata(
         self, uris: List[str]
     ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Failure]]: ...
@@ -523,10 +547,13 @@ class Session:
         *,
         types: Optional[List[str]] = None,
         format: str = "xml",
-        batch: int = 50,
+        batch_size: int = 50,
         overwrite: bool = False,
-        retries: int = 3,
-    ) -> DownloadReport: ...
+        reconnect: int = 3,
+    ) -> DownloadReport:
+        """The report of a complete download. One that is not (a failed object, a listing cut
+        short, a listed URI that names no object) raises `Incomplete`, with the report in
+        `.report`. `reconnect`: new sessions at most that many in a row, 0 never."""
     def parts_metadata(
         self, uris: List[str]
     ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Failure]]: ...
@@ -546,8 +573,9 @@ class Session:
         *,
         overlapping: bool = False,
         format: str = "xml",
-    ) -> Tuple[Dict[str, bytes], Optional[Failure]]:
-        """The parts, and the failure that cut the answer short (then the range is not whole)."""
+    ) -> Dict[str, bytes]:
+        """The parts, `{uid: bytes}`. An answer the server cut short raises `Incomplete`
+        (`report["parts"]` what came, `report["ended_by"]` why): the range is not whole."""
     def put_parts(
         self, uri: str, parts: Dict[str, Union[bytes, str]], *, format: str = "xml"
     ) -> Tuple[List[str], Dict[str, Failure]]: ...
@@ -581,14 +609,17 @@ class Session:
         keep_going: bool = False,
         journal: Union[None, str, "os.PathLike[str]"] = None,
         resume: bool = False,
-    ) -> GrowingWriteReport: ...
+    ) -> GrowingWriteReport:
+        """The report of a complete write; a write that is not complete (a refused part, a failed
+        source) raises `Incomplete` with that report in `.report`. A source that raises something
+        that is not an `Exception` (`KeyboardInterrupt`) is re-raised."""
     def write_rows(
         self,
         uri: str,
         lines: Iterable[Optional[str]],
         *,
-        rows: str = "jsonl",
-        parts: str = "xml",
+        row_format: str = "jsonl",
+        part_format: str = "xml",
         md_uom: str = "m",
         angle_uom: str = "dega",
         station_type: str = "MD INCL and AZI",
@@ -649,14 +680,15 @@ def probe(
 ) -> ServerInfo: ...
 def uri(dataspace: str, qualified_type: str, uuid: str, *, version: Optional[str] = None) -> str: ...
 def plan_push(
-    path: str,
+    path: Union[str, "os.PathLike[str]"],
     dataspace: str,
     *,
     objects_per_island: Optional[int] = None,
     bytes_per_island: Optional[int] = None,
     only: Optional[List[str]] = None,
     well_known: bool = False,
-    json: bool = False,
+    format: Optional[str] = None,
+    json: Optional[bool] = None,
     skip_present: bool = False,
     journal: Union[None, str, "os.PathLike[str]"] = None,
 ) -> PushPlan: ...

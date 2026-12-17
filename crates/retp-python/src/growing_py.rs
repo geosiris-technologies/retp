@@ -13,13 +13,15 @@
 //! - A write takes an iterable: `None` from it means "nothing yet" (the writer listens and asks
 //!   again), the end of the iterable ends the write.
 
-use pyo3::exceptions::PyValueError;
+use std::sync::{Arc, Mutex};
+
+use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use retp_client::growing::rows::NewPart;
 use retp_client::growing::writer::{Polled, SourceFault};
 
-use crate::bindings::{PySession, errors_into_py, failed, failure_into_py, loads};
+use crate::bindings::{Incomplete, PySession, errors_into_py, failed, failure_into_py, incomplete, loads};
 use crate::growing::{
     Feed, HeaderIn, HeaderRow, LineFeed, RowChoices, WriteChoices, WriteSummary, md_interval_json, new_part,
 };
@@ -193,19 +195,23 @@ pub fn get_parts_by_range<'py>(
     interval: &Bound<'py, PyAny>,
     overlapping: bool,
     format: &str,
-) -> PyResult<(Bound<'py, PyDict>, Option<Bound<'py, PyDict>>)> {
+) -> PyResult<Bound<'py, PyDict>> {
     let interval = interval_text(py, interval)?;
     let range = py
         .detach(|| {
             this.with_session(|session| session.get_parts_by_range(uri, &interval, overlapping, format))
         })
         .map_err(failed)?;
-    let ended = range
-        .ended_by
-        .as_ref()
-        .map(|why| failure_into_py(py, why))
-        .transpose()?;
-    Ok((parts_into_py(py, &range.parts)?, ended))
+    let parts = parts_into_py(py, &range.parts)?;
+    // An answer the server ended with an error is not the whole range: the parts that came are
+    // real and stay in the report, but the call does not return them as if it were complete.
+    if let Some(why) = &range.ended_by {
+        let report = PyDict::new(py);
+        report.set_item("parts", &parts)?;
+        report.set_item("ended_by", failure_into_py(py, why)?)?;
+        return Err(incomplete::<Incomplete>(py, why.message.clone(), &report));
+    }
+    Ok(parts)
 }
 
 pub fn put_parts<'py>(
@@ -369,19 +375,22 @@ pub fn write_parts<'py>(
     choices: WriteChoices,
 ) -> PyResult<Bound<'py, PyDict>> {
     let iterator = parts.try_iter()?.unbind();
+    let interrupted = Interruption::default();
+    let kept = interrupted.clone();
     let summary = py
         .detach(|| {
             let mut source = Feed(move || {
                 Python::attach(|py| match iterator.bind(py).clone().next() {
                     None => Ok(Polled::End),
-                    Some(Err(why)) => Err(SourceFault::Io(why.to_string())),
+                    Some(Err(why)) => Err(SourceFault::Io(kept.fault_of(py, why))),
                     Some(Ok(item)) => polled_part(&item).map_err(SourceFault::Io),
                 })
             });
             this.with_session(|session| session.write_parts(uri, &mut source, &choices))
         })
-        .map_err(failed)?;
-    summary_into_py(py, &summary)
+        .map_err(failed);
+    interrupted.reraise()?;
+    written(py, &summary?)
 }
 
 /// `Session.write_rows`: the lines an iterable gives, parsed as the library parses rows.
@@ -394,10 +403,12 @@ pub fn write_rows<'py>(
     choices: WriteChoices,
 ) -> PyResult<Bound<'py, PyDict>> {
     let iterator = lines.try_iter()?.unbind();
+    let interrupted = Interruption::default();
+    let kept = interrupted.clone();
     let source = LineFeed(move || {
         Python::attach(|py| match iterator.bind(py).clone().next() {
             None => Ok(Polled::End),
-            Some(Err(why)) => Err(std::io::Error::other(why.to_string())),
+            Some(Err(why)) => Err(std::io::Error::other(kept.fault_of(py, why))),
             Some(Ok(item)) if item.is_none() => Ok(Polled::Nothing),
             Some(Ok(item)) => item
                 .extract::<String>()
@@ -407,8 +418,48 @@ pub fn write_rows<'py>(
     });
     let summary = py
         .detach(|| this.with_session(|session| session.write_rows(uri, source, &rows, &choices)))
-        .map_err(failed)?;
-    summary_into_py(py, &summary)
+        .map_err(failed);
+    interrupted.reraise()?;
+    written(py, &summary?)
+}
+
+/// What a source (the Python iterable) raised that is **not an `Exception`**: a
+/// `KeyboardInterrupt`, a `SystemExit`. An `Exception` ends the write as a `failed` stop with its
+/// words, in the report; the others must reach the caller as they are, so the writer is stopped
+/// (the source answers it with a fault) and the exception is raised again once the write is over.
+/// Turning a Ctrl-C into a `failed` stop and a returned report would swallow it.
+#[derive(Clone, Default)]
+struct Interruption(Arc<Mutex<Option<PyErr>>>);
+
+impl Interruption {
+    /// The words of the writer's fault for `why`, keeping `why` to raise when it is not an
+    /// `Exception`.
+    fn fault_of(&self, py: Python<'_>, why: PyErr) -> String {
+        let words = why.to_string();
+        if !why.is_instance_of::<PyException>(py) {
+            *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(why);
+        }
+        words
+    }
+
+    /// Raise the kept exception, if there is one.
+    fn reraise(&self) -> PyResult<()> {
+        match self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A write's report as a dictionary; one that is not complete is raised as `Incomplete`, with the
+/// same dictionary in `.report`.
+fn written<'py>(py: Python<'py>, summary: &WriteSummary) -> PyResult<Bound<'py, PyDict>> {
+    let report = summary_into_py(py, summary)?;
+    if summary.complete {
+        Ok(report)
+    } else {
+        Err(incomplete::<Incomplete>(py, summary.incomplete_words(), &report))
+    }
 }
 
 fn summary_into_py<'py>(py: Python<'py>, summary: &WriteSummary) -> PyResult<Bound<'py, PyDict>> {

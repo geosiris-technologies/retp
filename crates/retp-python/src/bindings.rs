@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use energyml_etp_store::pack::{Packed, Saved, Wanted};
 use energyml_storage::array::ArrayValues as StoredValues;
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyDeprecationWarning, PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 use retp_client::arrays::Decoded;
@@ -26,13 +26,13 @@ use retp_client::resume::Came;
 use retp_client::{CredentialSource, Transaction};
 
 use crate::describe::{NegotiatedInfo, ProtocolRow, ServerInfo, Values, code_name};
-use crate::lifecycle::{exit_outcome, lock_session, needs_live};
+use crate::lifecycle::{exit_outcome, live_of, lock_session};
 use crate::named::{NamedCall, open_named};
 use crate::session::{
     ArrayEvent, ArrayInfos, ArrayRead, ArrayToPut, ChangesRow, ChannelRecords, ConnectOptions, CustomValue,
     DataspaceRow, DownloadSummary, Failure, IslandRow, Kind, Objects, Outcomes, PrefetchRow, PushChoices,
     PushEvent, PushPlan, PushReport, PutValues, ResourceRow, Resources, Session, SupportedTypeRow,
-    parse_active_status, parse_split, pause_of, plan_epc,
+    PushFormat, parse_active_status, parse_split, pause_of, plan_epc, push_format,
 };
 use crate::tokens::{Ask, FnSource, Given, lasts_of};
 use energyml_etp_store::push::{Cause, Diagnosis};
@@ -108,10 +108,36 @@ create_exception!(
 );
 create_exception!(
     _core,
-    PushIncomplete,
+    Incomplete,
     RetpError,
+    "A call did not go through in full: what it did is real, and the whole of it is in the attribute `report`."
+);
+create_exception!(
+    _core,
+    PushIncomplete,
+    Incomplete,
     "A push did not go through in full (attribute `report`)."
 );
+
+/// An `Incomplete` (or a subclass of it) carrying `report`: the one door by which a call that did
+/// not go through in full raises, whatever the call.
+pub(crate) fn incomplete<E: pyo3::type_object::PyTypeInfo>(
+    py: Python<'_>,
+    message: String,
+    report: &Bound<'_, PyDict>,
+) -> PyErr {
+    let error = PyErr::new::<E, _>(message);
+    // `report` is a plain attribute of a Python exception object: it cannot fail to be set.
+    let _ = error.value(py).setattr("report", report);
+    error
+}
+
+/// The error of a listing a server cut short: `{key: items, "ended_by": failure}`, what arrived
+/// kept in the report, never returned as if it were the whole list.
+fn listing_cut_short(py: Python<'_>, why: &Failure, report: Bound<'_, PyDict>) -> PyResult<PyErr> {
+    report.set_item("ended_by", failure_into_py(py, why)?)?;
+    Ok(incomplete::<Incomplete>(py, why.message.clone(), &report))
+}
 
 /// A failure of the session layer becomes the exception of its kind.
 pub(crate) fn failed(failure: Failure) -> PyErr {
@@ -696,10 +722,8 @@ impl PySession {
         f: impl FnOnce(&retp_client::live::LiveSession) -> R,
     ) -> Result<R, Failure> {
         let session = self.session()?;
-        match session.live() {
-            Some(live) => Ok(f(live)),
-            None => Err(needs_live(what)),
-        }
+        let live = live_of(session.is_closed(), session.live(), what)?;
+        Ok(f(live))
     }
 }
 
@@ -864,9 +888,23 @@ impl PySession {
     }
 
     /// The dataspaces of the store, as dictionaries.
+    ///
+    /// A list the server cut short with an error raises `Incomplete`, with what arrived in
+    /// `.report["dataspaces"]` and the error in `.report["ended_by"]`: it is never returned as
+    /// if it were the whole list.
     fn dataspaces<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        let rows = py.detach(|| self.session()?.dataspaces()).map_err(failed)?;
-        rows.iter().map(|one| dataspace_into_py(py, one)).collect()
+        let listing = py.detach(|| self.session()?.dataspaces()).map_err(failed)?;
+        let rows = listing
+            .items
+            .iter()
+            .map(|one| dataspace_into_py(py, one))
+            .collect::<PyResult<Vec<_>>>()?;
+        if let Some(why) = &listing.ended_by {
+            let report = PyDict::new(py);
+            report.set_item("dataspaces", PyList::new(py, &rows)?)?;
+            return Err(listing_cut_short(py, why, report)?);
+        }
+        Ok(rows)
     }
 
     /// The resources under a dataspace (a path like `demo`, or a URI) or an
@@ -874,6 +912,9 @@ impl PySession {
     ///
     /// `scope` is one of the five ETP names: self, sources, targets,
     /// sourcesOrSelf, targetsOrSelf.
+    ///
+    /// A list the server cut short with an error raises `Incomplete`, with what arrived in
+    /// `.report` (`"resources"`, `"edges"`) and the error in `.report["ended_by"]`.
     #[pyo3(signature = (dataspace = "", *, depth = 1, scope = "targets", types = None, edges = false, count = false, active_status = None))]
     // The keyword arguments of one Python call, as ETP's GetResources has them: a
     // struct would make the Python side spell a builder for what is one call.
@@ -897,7 +938,11 @@ impl PySession {
                     .resources(dataspace, depth, scope, types, edges, count, active)
             })
             .map_err(failed)?;
-        resources_into_py(py, &listed)
+        let report = resources_into_py(py, &listed.items)?;
+        if let Some(why) = &listed.ended_by {
+            return Err(listing_cut_short(py, why, report)?);
+        }
+        Ok(report)
     }
 
     /// One object: `(object, notes)`. `object` is a dictionary carrying its
@@ -955,7 +1000,7 @@ impl PySession {
     /// report as its `report` attribute) when the push did not go through in
     /// full. Needs a session opened with `writing=True`. The keywords are
     /// `push_epc`'s.
-    #[pyo3(signature = (dataspace, objects, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false, expected = None, overwrite = false, progress = None))]
+    #[pyo3(signature = (dataspace, objects, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, format = None, json = None, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false, expected = None, overwrite = false, progress = None))]
     #[allow(clippy::too_many_arguments)]
     fn put_objects<'py>(
         &self,
@@ -967,7 +1012,8 @@ impl PySession {
         only: Option<Vec<String>>,
         well_known: bool,
         one_by_one: bool,
-        json: bool,
+        format: Option<String>,
+        json: Option<bool>,
         skip_present: bool,
         journal: Option<PathBuf>,
         split: Option<String>,
@@ -984,13 +1030,14 @@ impl PySession {
             .iter()
             .map(|one| dumps(py, one))
             .collect::<PyResult<Vec<_>>>()?;
+        let format = push_format_of(py, format.as_deref(), json)?;
         let choices = PushChoices {
             objects: objects_per_island,
             bytes: bytes_per_island,
             only,
             well_known,
             one_by_one,
-            json,
+            json: format.json,
             skip_present,
             journal,
             split: parse_split(split.as_deref()).map_err(failed)?,
@@ -1002,14 +1049,13 @@ impl PySession {
             expected,
             overwrite,
         };
-        let report = py
-            .detach(|| {
-                let mut tell = Telling::new(progress.as_ref(), push_event_row);
-                self.session()?
-                    .put_objects_with(dataspace, &texts, &choices, &mut |event| tell.say(event))
-            })
-            .map_err(failed)?;
-        pushed(py, report)
+        let mut tell = Telling::new(progress.as_ref(), push_event_row);
+        let report = py.detach(|| {
+            self.session()?
+                .put_objects_with(dataspace, &texts, &choices, &mut |event| tell.say(event))
+        });
+        tell.reraise()?;
+        pushed(py, report.map_err(failed)?)
     }
 
     /// Send the EPC file at `path` (objects and arrays) into a dataspace. The
@@ -1020,8 +1066,10 @@ impl PySession {
     /// `--bytes`); `only` sends these objects alone, each by URI or uuid
     /// (`--only`); `well_known` sends the official dictionary's PropertyKinds
     /// the package references without holding (`--well-known`); `one_by_one`
-    /// sends the arrays one per message (`--one-by-one`); `json` sends JSON
-    /// Energistics, what the Reservoir DDMS REST API takes (`--json`).
+    /// sends the arrays one per message (`--one-by-one`); `format` is `"xml"` (the
+    /// default) or `"json"`, JSON Energistics, what the Reservoir DDMS REST API takes (`--json`).
+    /// The older `json=True` still works, with a `DeprecationWarning`, and is refused together
+    /// with `format`. `path` is a `str` or any path-like object.
     ///
     /// To start again where a push stopped: `skip_present` leaves out what
     /// the dataspace holds already (`--skip-present`); `journal`, a file path,
@@ -1068,19 +1116,20 @@ impl PySession {
     /// `dangling` pairs leaving the stopped island: this side's deduction,
     /// empty when the server named them (`cause["named"]`). `plan_push` says beforehand which islands
     /// a push sends.
-    #[pyo3(signature = (path, dataspace, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false, expected = None, overwrite = false, progress = None))]
+    #[pyo3(signature = (path, dataspace, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, format = None, json = None, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false, expected = None, overwrite = false, progress = None))]
     #[allow(clippy::too_many_arguments)]
     fn push_epc<'py>(
         &self,
         py: Python<'py>,
-        path: &str,
+        path: PathBuf,
         dataspace: &str,
         objects_per_island: Option<usize>,
         bytes_per_island: Option<u64>,
         only: Option<Vec<String>>,
         well_known: bool,
         one_by_one: bool,
-        json: bool,
+        format: Option<String>,
+        json: Option<bool>,
         skip_present: bool,
         journal: Option<PathBuf>,
         split: Option<String>,
@@ -1093,13 +1142,14 @@ impl PySession {
         overwrite: bool,
         progress: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
+        let format = push_format_of(py, format.as_deref(), json)?;
         let choices = PushChoices {
             objects: objects_per_island,
             bytes: bytes_per_island,
             only,
             well_known,
             one_by_one,
-            json,
+            json: format.json,
             skip_present,
             journal,
             split: parse_split(split.as_deref()).map_err(failed)?,
@@ -1111,14 +1161,14 @@ impl PySession {
             expected,
             overwrite,
         };
-        let report = py
-            .detach(|| {
-                let mut tell = Telling::new(progress.as_ref(), push_event_row);
-                self.session()?
-                    .push_epc_with(path, dataspace, &choices, &mut |event| tell.say(event))
-            })
-            .map_err(failed)?;
-        pushed(py, report)
+        let path = path_text(&path, "path")?;
+        let mut tell = Telling::new(progress.as_ref(), push_event_row);
+        let report = py.detach(|| {
+            self.session()?
+                .push_epc_with(&path, dataspace, &choices, &mut |event| tell.say(event))
+        });
+        tell.reraise()?;
+        pushed(py, report.map_err(failed)?)
     }
 
     /// Renew the authorization with a new bearer token (without its scheme),
@@ -1180,13 +1230,13 @@ impl PySession {
             (None, None) => None,
             _ => return Err(PyValueError::new_err("give both start and count, or neither")),
         };
-        let ArrayRead { dimensions, values } = py
-            .detach(|| {
-                let mut tell = Telling::new(progress.as_ref(), array_event_row);
-                self.session()?
-                    .read_array_with(uri, path, region, &mut |event| tell.say(event))
-            })
-            .map_err(failed)?;
+        let mut tell = Telling::new(progress.as_ref(), array_event_row);
+        let read = py.detach(|| {
+            self.session()?
+                .read_array_with(uri, path, region, &mut |event| tell.say(event))
+        });
+        tell.reraise()?;
+        let ArrayRead { dimensions, values } = read.map_err(failed)?;
         Ok((values_into_py(py, values)?, dimensions))
     }
 
@@ -1215,13 +1265,13 @@ impl PySession {
                 values,
             });
         }
-        let outcomes = py
-            .detach(|| {
-                let mut tell = Telling::new(progress.as_ref(), array_event_row);
-                self.session()?
-                    .put_arrays_with(uri, items, one_by_one, &mut |event| tell.say(event))
-            })
-            .map_err(failed)?;
+        let mut tell = Telling::new(progress.as_ref(), array_event_row);
+        let outcomes = py.detach(|| {
+            self.session()?
+                .put_arrays_with(uri, items, one_by_one, &mut |event| tell.say(event))
+        });
+        tell.reraise()?;
+        let outcomes = outcomes.map_err(failed)?;
         let done = outcomes.done.iter().map(|(path, ())| path.clone()).collect();
         Ok((done, errors_into_py(py, &outcomes.failed)?))
     }
@@ -1320,9 +1370,14 @@ impl PySession {
     /// A dataspace into a directory, one file per object, reconnecting when the connection falls
     /// (`retp etp download`). The files already there are the journal: call it again and it goes on
     /// where it stopped (`overwrite=True` writes them again). Returns `{"listed", "written",
-    /// "already_there", "failed", "unnamed", "listing_cut_short", "setbacks", "complete"}`: check
-    /// `complete`. A run that stops raises, and the files written stay.
-    #[pyo3(signature = (dataspace, directory, *, types = None, format = "xml", batch = 50, overwrite = false, retries = 3))]
+    /// "already_there", "failed", "unnamed", "listing_cut_short", "setbacks", "complete"}` when
+    /// the download is complete. One that is not (an object the store answered with an error, a
+    /// listing cut short, a listed URI that names no object) raises `Incomplete`, with that same
+    /// dictionary in `.report`; a run that stops raises too, and the files written stay.
+    ///
+    /// `batch_size` is how many objects one request asks for; `reconnect` is how many new
+    /// sessions the run may open in a row when the connection falls, 0 never (as `push`'s).
+    #[pyo3(signature = (dataspace, directory, *, types = None, format = "xml", batch_size = 50, overwrite = false, reconnect = 3))]
     #[allow(clippy::too_many_arguments)]
     fn download<'py>(
         &self,
@@ -1331,14 +1386,11 @@ impl PySession {
         directory: PathBuf,
         types: Option<Vec<String>>,
         format: &str,
-        batch: usize,
+        batch_size: usize,
         overwrite: bool,
-        retries: u32,
+        reconnect: u32,
     ) -> PyResult<Bound<'py, PyDict>> {
-        let directory = directory
-            .to_str()
-            .ok_or_else(|| PyValueError::new_err("directory is not a valid text path"))?
-            .to_string();
+        let directory = path_text(&directory, "directory")?;
         let summary = py
             .detach(|| {
                 self.session()?.download(
@@ -1346,13 +1398,17 @@ impl PySession {
                     &directory,
                     types.unwrap_or_default(),
                     format,
-                    batch,
+                    batch_size,
                     overwrite,
-                    retries,
+                    reconnect,
                 )
             })
             .map_err(failed)?;
-        download_into_py(py, &summary)
+        let report = download_into_py(py, &summary)?;
+        if !summary.complete {
+            return Err(incomplete::<Incomplete>(py, summary.incomplete_words(), &report));
+        }
+        Ok(report)
     }
 
     /// Delete objects by URI: `(deleted, errors)`. `deleted` maps each URI
@@ -1457,7 +1513,9 @@ impl PySession {
     /// The data object types under a dataspace (a path or a URI) or an
     /// object, as dictionaries: `data_object_type`, `object_count` (when
     /// `count`), `relationship_kind`. `scope` is `targets` or `sources`;
-    /// `empty` also lists the types the store supports and holds none of.
+    /// `empty` also lists the types the store supports and holds none of. A list the server
+    /// cut short with an error raises `Incomplete`, with what arrived in `.report["types"]` and
+    /// the error in `.report["ended_by"]`.
     #[pyo3(signature = (dataspace = "", *, scope = "targets", count = false, empty = false))]
     fn supported_types<'py>(
         &self,
@@ -1467,10 +1525,20 @@ impl PySession {
         count: bool,
         empty: bool,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
-        let rows = py
+        let listing = py
             .detach(|| self.session()?.supported_types(dataspace, scope, count, empty))
             .map_err(failed)?;
-        rows.iter().map(|one| supported_type_into_py(py, one)).collect()
+        let rows = listing
+            .items
+            .iter()
+            .map(|one| supported_type_into_py(py, one))
+            .collect::<PyResult<Vec<_>>>()?;
+        if let Some(why) = &listing.ended_by {
+            let report = PyDict::new(py);
+            report.set_item("types", PyList::new(py, &rows)?)?;
+            return Err(listing_cut_short(py, why, report)?);
+        }
+        Ok(rows)
     }
 
     /// The channels at these URIs (a log, a channel set, a channel):
@@ -1611,9 +1679,10 @@ impl PySession {
 
     /// The parts of the growing data object at `uri` within `interval` (`GetPartsByRange`), an
     /// `IndexInterval` dictionary or JSON text (`retp.md_interval` makes one), in the order they
-    /// arrived: `(parts, ended_by)`. `ended_by` is None, or the failure that cut the answer short
-    /// (`ERESPONSECOUNT_EXCEEDED`, say): the parts are real and the range is **not** whole.
-    /// `overlapping` brings a part that only overlaps the interval.
+    /// arrived, `{uid: bytes}`. An answer the server cut short (`ERESPONSECOUNT_EXCEEDED`, say)
+    /// raises `Incomplete`: the parts that came are real, in `.report["parts"]`, and the error is
+    /// in `.report["ended_by"]`; the range is **not** whole. `overlapping` brings a part that
+    /// only overlaps the interval.
     #[pyo3(signature = (uri, interval, *, overlapping = false, format = "xml"))]
     fn get_parts_by_range<'py>(
         &self,
@@ -1622,7 +1691,7 @@ impl PySession {
         interval: &Bound<'py, PyAny>,
         overlapping: bool,
         format: &str,
-    ) -> PyResult<(Bound<'py, PyDict>, Option<Bound<'py, PyDict>>)> {
+    ) -> PyResult<Bound<'py, PyDict>> {
         crate::growing_py::get_parts_by_range(self, py, uri, interval, overlapping, format)
     }
 
@@ -1687,9 +1756,11 @@ impl PySession {
     /// "data", "index"?}` or `(uid, data)`; `None` means nothing yet (the writer listens, then
     /// asks again). The header must exist (`put_growing_headers`). Returns `{"sent",
     /// "acknowledged", "refused", "skipped", "batches", "stopped", "detail", "refusal",
-    /// "complete"}`: check `complete`. `journal` records each part and its answer; with
-    /// `resume=True` the parts it records acknowledged are left out. Seconds are floats.
-    /// Needs `writing=True`.
+    /// "complete"}` when the write is complete. One that stopped for another reason than a bound
+    /// or the end of the iterable (a refused part, a failed source) or had a part refused raises
+    /// `Incomplete`, with that dictionary in `.report`: what was sent before is real. `journal`
+    /// records each part and its answer; with `resume=True` the parts it records acknowledged
+    /// are left out. Seconds are floats. Needs `writing=True`.
     #[pyo3(signature = (uri, parts, *, format = "xml", batch_size = 1, batch_wait = 0.0, period = 0.0, idle_timeout = None, max_parts = None, max_duration = None, poll = 0.2, keep_going = false, journal = None, resume = false))]
     #[allow(clippy::too_many_arguments)]
     fn write_parts<'py>(
@@ -1725,21 +1796,22 @@ impl PySession {
         crate::growing_py::write_parts(self, py, uri, parts, choices)
     }
 
-    /// Write rows (lines of text an iterable gives) as parts: `rows` is `"jsonl"` (one JSON object
-    /// per line, or one line of XML) or `"csv"` (the first line names the columns); `parts` is
-    /// `"xml"` (the row carries the part) or `"trajectory-station"` (the row carries `md`, `incl`,
-    /// `azi`, and the station's XML is built with `md_uom`, `angle_uom`, `station_type`).
-    /// `end_line` ends the source; `created_at` fixes the `Creation` of the stations (UTC
-    /// microseconds). The rest is `write_parts`'s, and so is the answer. Needs `writing=True`.
-    #[pyo3(signature = (uri, lines, *, rows = "jsonl", parts = "xml", md_uom = "m", angle_uom = "dega", station_type = "MD INCL and AZI", end_line = None, created_at = None, format = "xml", batch_size = 1, batch_wait = 0.0, period = 0.0, idle_timeout = None, max_parts = None, max_duration = None, poll = 0.2, keep_going = false, journal = None, resume = false))]
+    /// Write rows (lines of text an iterable gives) as parts: `row_format` is `"jsonl"` (one JSON
+    /// object per line, or one line of XML) or `"csv"` (the first line names the columns);
+    /// `part_format` is `"xml"` (the row carries the part) or `"trajectory-station"` (the row
+    /// carries `md`, `incl`, `azi`, and the station's XML is built with `md_uom`, `angle_uom`,
+    /// `station_type`). `end_line` ends the source; `created_at` fixes the `Creation` of the
+    /// stations (UTC microseconds). The rest is `write_parts`'s, and so is the answer (and the
+    /// `Incomplete` it raises). Needs `writing=True`.
+    #[pyo3(signature = (uri, lines, *, row_format = "jsonl", part_format = "xml", md_uom = "m", angle_uom = "dega", station_type = "MD INCL and AZI", end_line = None, created_at = None, format = "xml", batch_size = 1, batch_wait = 0.0, period = 0.0, idle_timeout = None, max_parts = None, max_duration = None, poll = 0.2, keep_going = false, journal = None, resume = false))]
     #[allow(clippy::too_many_arguments)]
     fn write_rows<'py>(
         &self,
         py: Python<'py>,
         uri: &str,
         lines: &Bound<'py, PyAny>,
-        rows: &str,
-        parts: &str,
+        row_format: &str,
+        part_format: &str,
         md_uom: &str,
         angle_uom: &str,
         station_type: &str,
@@ -1771,8 +1843,8 @@ impl PySession {
             resume,
         );
         let rows = crate::growing_py::row_choices(
-            parts,
-            rows,
+            part_format,
+            row_format,
             md_uom,
             angle_uom,
             station_type,
@@ -1787,14 +1859,17 @@ impl PySession {
     }
 }
 
-/// A journal path as text (the library takes it as a string; a path that is not text is refused).
+/// A path as text (the library takes paths as strings; a path that is not text is refused by
+/// name). `what` names the argument.
+fn path_text(path: &std::path::Path, what: &str) -> PyResult<String> {
+    path.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| PyValueError::new_err(format!("{what} is not a valid text path")))
+}
+
+/// A journal path as text.
 fn journal_text(path: Option<PathBuf>) -> PyResult<Option<String>> {
-    path.map(|path| {
-        path.to_str()
-            .map(str::to_string)
-            .ok_or_else(|| PyValueError::new_err("journal is not a valid text path"))
-    })
-    .transpose()
+    path.map(|path| path_text(&path, "journal")).transpose()
 }
 
 /// A `customData` value from Python: a string, or a list (or tuple) of
@@ -1830,7 +1905,8 @@ fn uri(dataspace: &str, qualified_type: &str, uuid: &str, version: Option<&str>)
 ///
 /// The keywords are `push_epc`'s, with the same defaults, for what decides
 /// the plan: `objects_per_island`, `bytes_per_island`, `only`, `well_known`,
-/// `json`, `journal` (read, never written: what it records is left out).
+/// `format` (`json=` is deprecated), `journal` (read, never written: what it records is left
+/// out). `path` is a `str` or any path-like object.
 /// `skip_present` needs the destination and is refused (`ValueError`).
 ///
 /// Returns `{"dataspace", "islands", "left_out", "dangling", "skipped"}`;
@@ -1839,34 +1915,52 @@ fn uri(dataspace: &str, qualified_type: &str, uuid: &str, version: Option<&str>)
 /// (the source's). An island's `"cycles"` lists its objects that reference
 /// each other, sent together whatever the budget.
 #[pyfunction]
-#[pyo3(signature = (path, dataspace, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, json = false, skip_present = false, journal = None))]
+#[pyo3(signature = (path, dataspace, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, format = None, json = None, skip_present = false, journal = None))]
 #[allow(clippy::too_many_arguments)]
 fn plan_push<'py>(
     py: Python<'py>,
-    path: &str,
+    path: PathBuf,
     dataspace: &str,
     objects_per_island: Option<usize>,
     bytes_per_island: Option<u64>,
     only: Option<Vec<String>>,
     well_known: bool,
-    json: bool,
+    format: Option<String>,
+    json: Option<bool>,
     skip_present: bool,
     journal: Option<PathBuf>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let format = push_format_of(py, format.as_deref(), json)?;
     let choices = PushChoices {
         objects: objects_per_island,
         bytes: bytes_per_island,
         only,
         well_known,
-        json,
+        json: format.json,
         skip_present,
         journal,
         ..PushChoices::default()
     };
+    let path = path_text(&path, "path")?;
     let plan = py
-        .detach(|| plan_epc(path, dataspace, &choices))
+        .detach(|| plan_epc(&path, dataspace, &choices))
         .map_err(failed)?;
     plan_into_py(py, &plan)
+}
+
+/// `format=` and the deprecated `json=` of a push, read by `session::push_format`; the deprecated
+/// one is said as a Python `DeprecationWarning` (which a caller may turn into an error).
+fn push_format_of(py: Python<'_>, format: Option<&str>, json: Option<bool>) -> PyResult<PushFormat> {
+    let chosen = push_format(format, json).map_err(failed)?;
+    if chosen.deprecated_json {
+        PyErr::warn(
+            py,
+            py.get_type::<PyDeprecationWarning>().as_any(),
+            c"`json=` is deprecated: use format=\"json\" (or format=\"xml\")",
+            1,
+        )?;
+    }
+    Ok(chosen)
 }
 
 /// A push's report, raising when it is not complete.
@@ -1880,13 +1974,15 @@ fn pushed(py: Python<'_>, report: PushReport) -> PyResult<Bound<'_, PyDict>> {
         (Some(stopped), n) => format!("{stopped}; and {n} object(s) were left out"),
         (None, n) => format!("{n} object(s) were left out"),
     };
-    let error = PushIncomplete::new_err(format!(
-        "the push did not go through in full: {why} ({} of {} island(s) committed)",
-        report.sent,
-        report.islands.len()
-    ));
-    error.value(py).setattr("report", &as_dict)?;
-    Err(error)
+    Err(incomplete::<PushIncomplete>(
+        py,
+        format!(
+            "the push did not go through in full: {why} ({} of {} island(s) committed)",
+            report.sent,
+            report.islands.len()
+        ),
+        &as_dict,
+    ))
 }
 
 /// Connect to an ETP server and open a session.
@@ -1897,7 +1993,11 @@ fn pushed(py: Python<'_>, report: PushReport) -> PyResult<Bound<'_, PyDict>> {
 /// line: `user` and `password` (HTTP Basic, or the password grant at
 /// `token_url` or Azure AD's `azure_tenant`), `client_id` and `client_secret`
 /// (client credentials at a token endpoint), `cognito_region` (AWS Cognito,
-/// with a user, a password and a client id). No environment variable is read.
+/// with a user, a password and a client id). **With a `url`, no environment variable is read**:
+/// what the session logs in with is what the call says. With `server=`, the catalogue's secrets
+/// are read, by the references the entry holds (an environment variable or a file).
+///
+/// A `url` that carries credentials (`wss://user:pass@host`) is refused by name (`ValueError`).
 ///
 /// `rest=True` talks to the Reservoir DDMS REST API at `url`
 /// (`https://.../api/reservoir-ddms/v2`) instead of an ETP WebSocket.
@@ -2022,6 +2122,8 @@ fn connect(
 /// compression and capabilities. `url` is the WebSocket URL; the keywords are `connect`'s, for the
 /// request that reads it. A dictionary; a refusal is `SessionRefused` (the server answered
 /// otherwise), `AnswerRefused` (the document is not one) or `ValueError`-like `BadArgument`.
+/// `"warnings"` is a list of what `connect` would warn of for the same arguments (plain text, a
+/// certificate that was not checked).
 #[pyfunction]
 #[pyo3(signature = (url, token = None, *, partition = None, insecure = false, user = None, password = None, token_url = None, azure_tenant = None, cognito_region = None, client_id = None, client_secret = None, oauth_scope = None, headers = None))]
 #[allow(clippy::too_many_arguments)]
@@ -2065,8 +2167,12 @@ fn probe<'py>(
         headers: headers.unwrap_or_default().into_iter().collect(),
         token_source: None,
     };
-    let (info, _warnings) = py.detach(|| crate::describe::probe(options)).map_err(failed)?;
-    server_info_into_py(py, &info)
+    let (info, warnings) = py.detach(|| crate::describe::probe(options)).map_err(failed)?;
+    let out = server_info_into_py(py, &info)?;
+    // What `connect` would say of this connection (plain text, an unchecked certificate): a
+    // probe with `insecure=True` says so, rather than dropping it.
+    out.set_item("warnings", warnings)?;
+    Ok(out)
 }
 
 /// The compiled core of `retp`.
@@ -2097,6 +2203,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("TimedOut", py.get_type::<TimedOut>())?;
     module.add("AnswerRefused", py.get_type::<AnswerRefused>())?;
     module.add("LocalError", py.get_type::<LocalError>())?;
+    module.add("Incomplete", py.get_type::<Incomplete>())?;
     module.add("PushIncomplete", py.get_type::<PushIncomplete>())?;
     Ok(())
 }
@@ -2112,13 +2219,18 @@ type RowBuilder<E> = for<'py> fn(Python<'py>, &E) -> PyResult<Bound<'py, PyDict>
 /// A Python callable that is told how a long operation goes.
 ///
 /// The operation runs with the GIL released, so each call attaches to the interpreter for the
-/// call alone. **A callable that raises is printed (`sys.excepthook`'s way) and not called again;
-/// the operation goes on**: a progress display that breaks is no reason to lose a push half done.
+/// call alone. **A callable that raises an `Exception` is printed (`sys.excepthook`'s way) and not
+/// called again; the operation goes on**: a progress display that breaks is no reason to lose a
+/// push half done. What is **not** an `Exception` (a `KeyboardInterrupt`, a `SystemExit`) is not
+/// the display breaking but the caller asking to stop: it is kept, the callable is not called
+/// again, and [`Telling::reraise`] raises it once the operation is over (the library has no way
+/// to stop a push in the middle of an island, so the call returns when the operation does).
 /// With no callable, nothing is built.
 struct Telling<'a, E> {
     callable: Option<&'a Py<PyAny>>,
     row: RowBuilder<E>,
     stopped: bool,
+    interrupted: Option<PyErr>,
 }
 
 impl<'a, E> Telling<'a, E> {
@@ -2127,6 +2239,15 @@ impl<'a, E> Telling<'a, E> {
             callable,
             row,
             stopped: false,
+            interrupted: None,
+        }
+    }
+
+    /// Raise what the callable raised that is not an `Exception`, if it did.
+    fn reraise(&mut self) -> PyResult<()> {
+        match self.interrupted.take() {
+            Some(why) => Err(why),
+            None => Ok(()),
         }
     }
 
@@ -2138,13 +2259,18 @@ impl<'a, E> Telling<'a, E> {
         let row = self.row;
         let outcome = Python::attach(|py| {
             let told = row(py, &event).and_then(|dict| callable.call1(py, (dict,)).map(|_| ()));
-            if let Err(error) = &told {
-                error.print(py);
+            match told {
+                Err(error) if !error.is_instance_of::<PyException>(py) => Err(Some(error)),
+                Err(error) => {
+                    error.print(py);
+                    Err(None)
+                }
+                Ok(()) => Ok(()),
             }
-            told
         });
-        if outcome.is_err() {
+        if let Err(interrupted) = outcome {
             self.stopped = true;
+            self.interrupted = interrupted;
         }
     }
 }

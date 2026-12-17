@@ -63,10 +63,10 @@ up on a feature (`Unsupported`). A call never returns an empty result to mean
 login, is handed to the Rust client and is in no `repr`, no attribute and no
 error message.
 
-See `DESIGN.md` for the scope, the decisions still open, and what the Rust API
-must grow before the bridge can offer more. See `ARCHITECTURE.md` for why the
-code is shaped as it is, and `docs/python.md` (at the root of the repository)
-for the user guide.
+The user guide, with the notes for moving from an earlier release, is
+[docs/python.md](https://github.com/geosiris-technologies/retp/blob/main/docs/python.md);
+the protocols one by one are in
+[ETP protocols by example](https://github.com/geosiris-technologies/retp/blob/main/docs/protocols/README.md).
 
 ## Install
 

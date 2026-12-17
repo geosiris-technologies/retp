@@ -1,0 +1,357 @@
+"""Type stubs of the compiled core of `retp`, written by hand.
+
+`scripts/wheel-smoke.py` reads this file and checks it against the installed
+module: every public name of `retp._core` must be declared here, every name
+declared here (a `TypedDict` apart: those describe what crosses, they are not
+objects of the module) must exist there, and the keywords of each function must
+be the ones the module accepts, keyword-only where it says so. A stub that drifts
+fails that check.
+
+Conventions that no annotation can say:
+
+- Timestamps (`store_last_write`, `store_created`, `last_changed`) are integers,
+  in the unit the server sent them in (microseconds since the epoch, ETP v1.2
+  section 3.1): no time zone is invented, and no `datetime` is made.
+- Objects cross as dictionaries in the EnergyML JSON encoding, every node
+  carrying its `$type`; arrays cross as flat, row-major numpy arrays.
+- `errors[...]["kind"]` is the name of an exception class of `retp.errors`, or
+  `"ValueError"`.
+"""
+
+import os
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, TypedDict, Union
+
+import numpy as np
+
+# ---------------------------------------------------------------------------
+# What crosses (shapes only: not objects of the module)
+# ---------------------------------------------------------------------------
+
+class Dataspace(TypedDict):
+    uri: str
+    path: str
+    store_last_write: int
+    store_created: int
+    custom_data: Dict[str, Any]
+    notes: List[str]
+
+class Resource(TypedDict):
+    uri: str
+    name: str
+    source_count: Optional[int]
+    target_count: Optional[int]
+    last_changed: int
+    store_last_write: int
+    store_created: int
+
+class Edge(TypedDict):
+    source_uri: str
+    target_uri: str
+    relationship_kind: str
+
+class Resources(TypedDict):
+    resources: List[Resource]
+    edges: List[Edge]
+
+class Failure(TypedDict):
+    """An entry of an `errors` dictionary. `kind` is an exception class name."""
+
+    kind: str
+    code: Optional[int]
+    message: str
+
+class ArrayMetadata(TypedDict):
+    path: str
+    dimensions: List[int]
+    logical: str
+    transport: str
+    preferred_subarray_dimensions: List[int]
+
+class SupportedType(TypedDict):
+    data_object_type: str
+    object_count: Optional[int]
+    relationship_kind: str
+
+class Island(TypedDict, total=False):
+    state: str
+    uris: List[str]
+    objects: int
+    arrays: int
+    bytes: int
+    units: List[int]
+    cycles: List[List[str]]
+    destinations: List[str]
+
+class Refusal(TypedDict):
+    uri: str
+    array: Optional[str]
+    code: Optional[int]
+    message: str
+    cause: Dict[str, Any]
+
+class Stop(TypedDict):
+    island: int
+    kind: str
+    message: str
+    code: Optional[int]
+    cause: Optional[Dict[str, Any]]
+    candidates: List[Any]
+
+class PushReport(TypedDict):
+    islands: List[Island]
+    sent: int
+    complete: bool
+    left_out: List[str]
+    dangling: List[Tuple[str, str]]
+    without_transactions: bool
+    stopped: Optional[str]
+    stop: Optional[Stop]
+    refusals: List[Refusal]
+    skipped: List[Dict[str, str]]
+    splits: List[Dict[str, Any]]
+    reconnections: int
+    reopened: List[Dict[str, Any]]
+    warnings: List[Dict[str, str]]
+
+class PushPlan(TypedDict):
+    dataspace: str
+    islands: List[Island]
+    left_out: List[str]
+    dangling: List[Tuple[str, str]]
+    skipped: List[Dict[str, str]]
+
+class PackedArray(TypedDict):
+    file: str
+    path: str
+    dimensions: List[int]
+    values: "np.ndarray[Any, Any]"
+
+class Packed(TypedDict):
+    epc: bytes
+    objects: int
+    arrays: List[PackedArray]
+    left_out: List[str]
+    taken: Dict[str, int]
+
+# ---------------------------------------------------------------------------
+# Exceptions (the tree is drawn in `retp.errors`)
+# ---------------------------------------------------------------------------
+
+class RetpError(Exception): ...
+class Unsupported(RetpError): ...
+class SessionRefused(RetpError): ...
+class AuthorizationNeeded(RetpError): ...
+class ConnectionLost(RetpError): ...
+class OutcomeUnknown(ConnectionLost): ...
+class NotSent(RetpError): ...
+class SessionBusy(NotSent): ...
+
+class ServerError(RetpError):
+    code: Optional[int]
+
+class TimedOut(RetpError): ...
+class AnswerRefused(RetpError): ...
+class LocalError(RetpError): ...
+
+class PushIncomplete(RetpError):
+    report: PushReport
+
+# ---------------------------------------------------------------------------
+# The module
+# ---------------------------------------------------------------------------
+
+class Transaction:
+    """A transaction a store opened. End it with `Session.commit_transaction` or
+    `Session.rollback_transaction`: nothing else ends it."""
+
+    @property
+    def uuid(self) -> str: ...
+    @property
+    def dataspaces(self) -> List[str]: ...
+    @property
+    def read_only(self) -> bool: ...
+
+class Subscription:
+    """A subscription to notifications on a live session (`Session.subscribe`)."""
+
+    @property
+    def id(self) -> str: ...
+    @property
+    def uri(self) -> str: ...
+    @property
+    def closed(self) -> bool: ...
+    @property
+    def lost(self) -> int: ...
+    def close(self) -> None: ...
+    def get(self, timeout: Optional[float] = None) -> Optional[Dict[str, Any]]: ...
+    def __iter__(self) -> "Subscription": ...
+    def __next__(self) -> Dict[str, Any]: ...
+    def __enter__(self) -> "Subscription": ...
+    def __exit__(self, *args: Any) -> bool: ...
+
+class Session:
+    """An open session with an ETP server. Use it as a context manager."""
+
+    @property
+    def url(self) -> str: ...
+    @property
+    def writing(self) -> bool: ...
+    @property
+    def warnings(self) -> List[str]: ...
+    def ping(self) -> float: ...
+    def subscribe(
+        self,
+        uri: str,
+        *,
+        depth: int = 1,
+        scope: str = "targetsOrSelf",
+        types: Optional[List[str]] = None,
+        with_data: bool = False,
+        to: Union[None, str, "os.PathLike[str]", Callable[[Dict[str, Any]], Any]] = None,
+    ) -> Subscription: ...
+    def close(self) -> None: ...
+    def __enter__(self) -> "Session": ...
+    def __exit__(self, *args: Any) -> bool: ...
+    def dataspaces(self) -> List[Dataspace]: ...
+    def resources(
+        self,
+        dataspace: str = "",
+        *,
+        depth: int = 1,
+        scope: str = "targets",
+        types: Optional[List[str]] = None,
+        edges: bool = False,
+        count: bool = False,
+    ) -> Resources: ...
+    def get_object(self, uri: str) -> Tuple[Dict[str, Any], List[str]]:
+        """`(object, notes)`: `notes` what the tolerant reading assumed, empty when nothing."""
+    def get_objects(
+        self, uris: List[str]
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Failure], Dict[str, List[str]]]:
+        """`(objects, errors, notes)`: `notes` only for the URIs that had any."""
+    def put_objects(
+        self,
+        dataspace: str,
+        objects: Sequence[Union[Dict[str, Any], str]],
+        *,
+        objects_per_island: Optional[int] = None,
+        bytes_per_island: Optional[int] = None,
+        only: Optional[List[str]] = None,
+        well_known: bool = False,
+        one_by_one: bool = False,
+        json: bool = False,
+        skip_present: bool = False,
+        journal: Union[None, str, "os.PathLike[str]"] = None,
+        split: Optional[str] = None,
+        split_limit: Optional[int] = None,
+        reconnect: int = 0,
+        reconnect_pause: Optional[float] = None,
+        resume_session: bool = False,
+        strip_obj_prefix_fallback: bool = False,
+    ) -> PushReport: ...
+    def push_epc(
+        self,
+        path: str,
+        dataspace: str,
+        *,
+        objects_per_island: Optional[int] = None,
+        bytes_per_island: Optional[int] = None,
+        only: Optional[List[str]] = None,
+        well_known: bool = False,
+        one_by_one: bool = False,
+        json: bool = False,
+        skip_present: bool = False,
+        journal: Union[None, str, "os.PathLike[str]"] = None,
+        split: Optional[str] = None,
+        split_limit: Optional[int] = None,
+        reconnect: int = 0,
+        reconnect_pause: Optional[float] = None,
+        resume_session: bool = False,
+        strip_obj_prefix_fallback: bool = False,
+    ) -> PushReport: ...
+    def reauthorize(self, token: str) -> None: ...
+    def array_metadata(
+        self, uri: str, paths: List[str]
+    ) -> Tuple[List[ArrayMetadata], Dict[str, Failure]]: ...
+    def read_array(
+        self,
+        uri: str,
+        path: str,
+        *,
+        start: Optional[List[int]] = None,
+        count: Optional[List[int]] = None,
+    ) -> Tuple["np.ndarray[Any, Any]", List[int]]: ...
+    def delete_objects(
+        self, uris: List[str], *, prune_contained: bool = False
+    ) -> Tuple[Dict[str, List[str]], Dict[str, Failure]]: ...
+    def put_dataspaces(
+        self,
+        dataspaces: List[str],
+        *,
+        custom_data: Optional[Dict[str, Union[str, List[str]]]] = None,
+    ) -> Tuple[List[str], Dict[str, Failure]]: ...
+    def delete_dataspaces(self, dataspaces: List[str]) -> Tuple[List[str], Dict[str, Failure]]: ...
+    def start_transaction(
+        self,
+        dataspaces: Optional[List[str]] = None,
+        *,
+        read_only: bool = False,
+        message: str = "",
+    ) -> Transaction: ...
+    def commit_transaction(self, transaction: Transaction) -> None: ...
+    def rollback_transaction(self, transaction: Transaction) -> None: ...
+    def supported_types(
+        self,
+        dataspace: str = "",
+        *,
+        scope: str = "targets",
+        count: bool = False,
+        empty: bool = False,
+    ) -> List[SupportedType]: ...
+    def channel_metadata(
+        self, uris: List[str]
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Failure]]: ...
+    def get_ranges(self, ranges: Sequence[Union[Dict[str, Any], str]]) -> List[Dict[str, Any]]: ...
+    def download_epc(
+        self,
+        dataspace: str = "",
+        *,
+        types: Optional[List[str]] = None,
+        uris: Optional[List[str]] = None,
+        arrays: bool = True,
+        references: bool = False,
+    ) -> Packed: ...
+
+def connect(
+    url: str,
+    token: Optional[str] = None,
+    *,
+    partition: Optional[str] = None,
+    insecure: bool = False,
+    writing: bool = False,
+    types: Optional[List[str]] = None,
+    keepalive: Optional[int] = None,
+    at_once: Optional[int] = None,
+    rest: bool = False,
+    user: Optional[str] = None,
+    password: Optional[str] = None,
+    token_url: Optional[str] = None,
+    azure_tenant: Optional[str] = None,
+    cognito_region: Optional[str] = None,
+    client_id: Optional[str] = None,
+    client_secret: Optional[str] = None,
+    oauth_scope: Optional[str] = None,
+) -> Session: ...
+def uri(dataspace: str, qualified_type: str, uuid: str, *, version: Optional[str] = None) -> str: ...
+def plan_push(
+    path: str,
+    dataspace: str,
+    *,
+    objects_per_island: Optional[int] = None,
+    bytes_per_island: Optional[int] = None,
+    only: Optional[List[str]] = None,
+    well_known: bool = False,
+    json: bool = False,
+    skip_present: bool = False,
+    journal: Union[None, str, "os.PathLike[str]"] = None,
+) -> PushPlan: ...

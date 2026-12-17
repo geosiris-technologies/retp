@@ -2920,3 +2920,26 @@ fn references_leaving_the_package_are_not_met_with_the_fallback() {
         "no second round"
     );
 }
+
+/// A push is complete when nothing stopped it and nothing was left out; a
+/// store that took every island but a source object that could not be sent
+/// still leaves the model smaller than its source.
+#[test]
+fn a_report_is_complete_only_when_nothing_stopped_and_nothing_was_left_out() {
+    use energyml_etp_store::push::{Report, Stopped};
+    assert!(Report::default().is_complete());
+    let left_out = Report {
+        left_out: vec!["eml:///x".into()],
+        ..Report::default()
+    };
+    assert!(!left_out.is_complete(), "an object left out");
+    let stopped = Report {
+        stopped: Some(Stopped {
+            island: 0,
+            why: Stop::Refused("no".into()),
+            said: None,
+        }),
+        ..Report::default()
+    };
+    assert!(!stopped.is_complete(), "a push that stopped");
+}

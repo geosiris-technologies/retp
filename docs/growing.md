@@ -165,6 +165,34 @@ subscribes and gives typed events; `growing::notification` holds the protocol 7
 operations themselves (`subscribe_parts`, `part_notifications`,
 `unsubscribe_parts`).
 
+### Watching without holding the session
+
+`PartWatcher` listens on the client it is given: while it waits, that session can do nothing
+else. On a live session (feature `live` of `retp-client`) the subscription is routed instead,
+to a destination called on the session's dispatcher thread, and the session stays free for
+other requests:
+
+```rust,ignore
+use std::sync::Arc;
+use retp_client::growing::notification::{PartNotification, PartSubscription};
+use retp_client::live::Queue;
+
+let (queue, arrivals) = Queue::bounded(1024);
+// The route is set before the request leaves, so no notification is lost.
+let route = session
+    .subscribe_parts_to(&PartSubscription::of(uri, request_uuid).with_data(), Arc::new(queue))??;
+while let Ok(event) = arrivals.recv() {
+    println!("{:?}", PartNotification::of(event));
+}
+session.unsubscribe_parts_from(request_uuid, route)??;
+```
+
+The route is by the subscription's request uuid (`Filter::PartSubscription`), so two
+subscriptions each have their destination. Only protocol 7 is routed: `PartWatcher`'s fallback
+on StoreNotification (5) reads the new parts by requests, which a destination cannot do, and a
+session without protocol 7 is refused by name. A subscription has no starting point: what was
+written before the answer is read with `get_parts_by_range`.
+
 ## Testing a server: two clients and more
 
 `crates/retp-client/examples/growing_scenarios.rs` runs a writer, three

@@ -1727,7 +1727,7 @@ fn said_push_report(report: &energyml_etp_store::push::Report) -> bool {
             report.skipped.len()
         );
     }
-    report.stopped.is_none() && report.left_out.is_empty()
+    report.is_complete()
 }
 
 /// A cause in words, its name first.
@@ -2881,25 +2881,15 @@ fn download_epc(session: &mut Session, args: &PackArgs) -> Result<bool> {
         &registry,
         &wanted,
     ))?;
-    std::fs::write(&args.out, &packed.epc).with_context(|| format!("writing {}", args.out.display()))?;
+    let saved = save_packed(&packed, &args.out).map_err(|why| anyhow::anyhow!("{why}"))?;
     println!(
         "{}\t{} object(s)\t{} bytes",
         args.out.display(),
         packed.objects,
         packed.epc.len()
     );
-    let mut written = 0;
-    for array in &packed.arrays {
-        let file = args
-            .out
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-            .join(&array.file);
-        write_array(&file, array).with_context(|| format!("writing {} in {}", array.path, file.display()))?;
-        written += 1;
-    }
-    if written > 0 {
-        println!("{written} array(s) written");
+    if !saved.arrays.is_empty() {
+        println!("{} array(s) written", saved.arrays.len());
     }
     for said in &packed.left_out {
         eprintln!("left out: {said}");
@@ -2907,32 +2897,30 @@ fn download_epc(session: &mut Session, args: &PackArgs) -> Result<bool> {
     Ok(packed.left_out.is_empty())
 }
 
-/// One array into its HDF5 file - with the `hdf5` feature; without it, the
-/// arrays cannot be written here and the command says so rather than leaving
-/// a package that quietly names files nobody wrote.
+/// The package to disk, through `energyml_etp_store::pack::save_with` - with
+/// the `hdf5` feature, each array into its HDF5 file; without it, the arrays
+/// cannot be written here and the command says so rather than leaving a
+/// package that quietly names files nobody wrote.
 #[cfg(feature = "hdf5")]
-fn write_array(file: &std::path::Path, array: &energyml_etp_store::pack::PackedArray) -> Result<()> {
-    use energyml_storage::array::{ArrayData, ArrayMetadata};
-    use energyml_storage::backend::ArrayBackend;
-    let data = ArrayData {
-        metadata: ArrayMetadata::new(
-            array.dimensions.iter().map(|d| *d as i64).collect(),
-            array.values.element_type().to_string(),
-        ),
-        values: array.values.clone(),
-    };
-    energyml_storage::hdf5::Hdf5Backend
-        .write(file, &array.path, &data)
-        .map_err(|why| anyhow::anyhow!("{why}"))
+fn save_packed(
+    packed: &energyml_etp_store::pack::Packed,
+    out: &std::path::Path,
+) -> Result<energyml_etp_store::pack::Saved, String> {
+    energyml_etp_store::pack::save_with(packed, out, &energyml_storage::hdf5::Hdf5Backend)
 }
 
 #[cfg(not(feature = "hdf5"))]
-fn write_array(file: &std::path::Path, array: &energyml_etp_store::pack::PackedArray) -> Result<()> {
-    anyhow::bail!(
-        "this build cannot write HDF5, so {} of {} stays unwritten: build with `--features hdf5`, or ask for `--no-arrays`",
-        array.path,
-        file.display()
-    )
+fn save_packed(
+    packed: &energyml_etp_store::pack::Packed,
+    out: &std::path::Path,
+) -> Result<energyml_etp_store::pack::Saved, String> {
+    energyml_etp_store::pack::save(packed, out, |file, array| {
+        Err(format!(
+            "this build cannot write HDF5, so {} of {} stays unwritten: build with `--features hdf5`, or ask for `--no-arrays`",
+            array.path,
+            file.display()
+        ))
+    })
 }
 
 fn ping(session: &mut Session) -> Result<()> {

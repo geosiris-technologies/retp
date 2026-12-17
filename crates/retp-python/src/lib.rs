@@ -21,6 +21,7 @@
 //!
 //! Usage: `docs/python.md`.
 
+pub mod lifecycle;
 pub mod session;
 
 // **The binding itself sits behind the `python` feature, and the default is

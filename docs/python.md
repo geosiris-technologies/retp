@@ -50,7 +50,15 @@ The calls are blocking and release the Python GIL while they wait. From
 request at a time: a second thread that calls it while a request is out gets
 `retp.SessionBusy` at once, and nothing is sent. Open one session per thread.
 (Inside one call the library already keeps several requests in flight: see
-`at_once`.)
+`at_once`.) Concurrent requests on one session are a design of their own and are
+not offered yet.
+
+Leaving a `with` block closes the session. If the block is leaving on an exception,
+a close that fails (a session another thread is using) does not replace that
+exception: yours is the one raised, and the session stays as it is. A session whose
+call panicked half way is refused by name (`ConnectionLost`): close it and open a
+new one. A session that is dropped without `close()` is closed for you, but close
+it: a `with` is what says when.
 
 ### Renewing the token
 
@@ -106,6 +114,18 @@ request goes on its own. What only an ETP session has is refused by name:
 `keepalive` and `types` at `connect` (`ValueError`), notifications at
 `subscribe` (`Unsupported`), and what the REST API has no counterpart for, as
 the Rust REST client refuses it.
+
+### Types
+
+The package ships type stubs (`.pyi`, written by hand) and `py.typed`, so an editor
+completes the methods of `Session` and their keywords, and `mypy` or `pyright` check
+a call. The dictionaries that cross are described as `TypedDict`s in
+`retp/_core.pyi`. Two conventions no annotation can carry: timestamps
+(`store_last_write`, `store_created`, `last_changed`) are integers in the unit the
+server sent them in, microseconds since the epoch, with no time zone invented and no
+`datetime` made; and `errors[...]["kind"]` is an exception class name. The release
+check compares the stubs with the compiled module, name by name and keyword by
+keyword, so that they cannot drift unnoticed.
 
 ## Dataspaces and resources
 
@@ -164,7 +184,8 @@ string is read as the command line's `--custom KEY=VALUE` reads it, a text with 
 comma a list of strings and any other text one string. Any other value is
 refused (`ValueError`). Each dataspace answers for itself: the ones the store took
 are in the list, in the order given, the others in `errors`
-(`{"kind", "code", "message"}`).
+(`{"kind", "code", "message"}`; `kind` is the name of the exception class the same
+failure raises, see [Failures](#failures)).
 
 ## Objects
 
@@ -173,17 +194,34 @@ carries its `$type`. There are no generated classes; the same convention as the
 `energyml.rust` bridge, so an object read here can be put there.
 
 ```python
-obj = session.get_object(uri)
+obj, notes = session.get_object(uri)
 print(obj["$type"], obj["Citation"]["Title"])
 
-objects, errors = session.get_objects(uris)        # a URI that failed is in errors
+objects, errors, notes = session.get_objects(uris)  # a URI that failed is in errors
 for uri, why in errors.items():
-    print(uri, why["code"], why["message"])
+    print(uri, why["kind"], why["code"], why["message"])
+for uri, said in notes.items():
+    print(uri, "was read with assumptions:", said)
 ```
+
+**Reading notes.** Objects are read tolerantly: a type read under another name, a
+field defaulted or repaired. What the reader had to assume comes back as a list of
+strings, so that a tolerant reading is never taken for a clean one: `get_object`
+returns `(object, notes)` with an empty list when nothing was assumed, and
+`get_objects` returns `(objects, errors, notes)` where `notes` maps a URI to its
+list and holds only the URIs that had something to say. Check them before you trust
+an object that you will write back.
 
 Objects are asked from the server as XML and read with the schemas the wheel
 carries. A server that answers in another format is refused for that object, by
 name (`errors[uri]["kind"] == "Unsupported"`).
+
+In every `errors` dictionary, `kind` is the **name of the exception class** the same
+failure raises from a singular call: `"ServerError"` (with its `code`), `"Unsupported"`,
+`"SessionBusy"`, `"NotSent"`, `"TimedOut"`, `"AnswerRefused"`, `"LocalError"`,
+`"ConnectionLost"`, `"OutcomeUnknown"`, `"AuthorizationNeeded"`, `"SessionRefused"`,
+`"RetpError"` (a failure this version has no name for) or `"ValueError"`. The names
+come from a table, so that renaming something inside the library cannot change them.
 
 To write, open the session with `writing=True`:
 
@@ -455,7 +493,7 @@ the hand-off is the file. To send some objects only, without arrays:
 ### From a dataspace to `energyml.rust`
 
 ```python
-objects, errors = session.get_objects(uris)
+objects, errors, notes = session.get_objects(uris)
 for obj in objects.values():
     epc.put(obj)
 ```
@@ -588,6 +626,13 @@ with retp.connect(url, token=token) as session:
     session.subscribe("eml:///dataspace('demo')", to=lambda change: print(change["message"]))
 ```
 
+A subscription that is not closed (no `close()`, no `with`) keeps its route and
+its subscription on the server until the session ends. `close()` that could not be
+made (`SessionBusy`) leaves the subscription open: `closed` stays `False`, call it
+again. A callback runs on the session's dispatcher thread, with the GIL: a slow one
+delays every destination, and it should not call the session it is attached to
+(TODO(verify): whether that deadlocks or only waits).
+
 A server that offers no StoreNotification refuses by name (`NotSent`). Each
 change is the JSON object the Rust library writes (`retp_client::live::as_json`):
 `received`, `protocol`, `message`, `subscription`, `body`. A REST session sends
@@ -610,3 +655,20 @@ expiring among them) is not bridged yet: `Session.subscribe` carries store
 notifications only, so a Python caller renews on its own clock
 (`session.reauthorize`). Nor is a credential source that the library calls
 when it renews: the Rust library has both (see [Library usage](client.md)).
+
+## Migrating
+
+Changes that break a program written for an earlier release (the package is Alpha,
+and these are grouped in one release). The next release after 0.5.0 carries them.
+
+- **`get_objects` returns three values**, `(objects, errors, notes)`, not two. `notes`
+  maps a URI to what the tolerant reading assumed (see [Objects](#objects)). Before:
+  `objects, errors = session.get_objects(uris)`; now `objects, errors, notes = ...`,
+  or `objects, errors, _ = ...` to ignore them (not recommended).
+- **`get_object` returns `(object, notes)`**, not the object. Before:
+  `obj = session.get_object(uri)`; now `obj, notes = session.get_object(uri)`.
+- **`errors[uri]["kind"]` is an exception class name.** It used to be the name of an
+  internal Rust variant: `"Server"`, `"Busy"`, `"Local"`, `"Other"`. It is now
+  `"ServerError"`, `"SessionBusy"`, `"LocalError"`, `"RetpError"`; the other names
+  (`"Unsupported"`, `"NotSent"`, `"TimedOut"`...) are unchanged. A bad argument is
+  `"ValueError"`. Search your code for `["kind"] ==` on an `errors` dictionary.

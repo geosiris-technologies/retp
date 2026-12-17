@@ -10,7 +10,7 @@
 
 use numpy::IntoPyArray;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard};
 
 use energyml_etp_store::pack::{Packed, Wanted};
 use energyml_storage::array::ArrayValues as StoredValues;
@@ -24,6 +24,7 @@ use retp_client::login::Choice;
 use retp_client::notifications::uuid_text;
 use retp_client::resume::Came;
 
+use crate::lifecycle::{exit_outcome, lock_session, needs_live};
 use crate::session::{
     ArrayInfos, ArrayRead, ChannelRecords, ConnectOptions, CustomValue, DataspaceRow, Failure, IslandRow,
     Kind, Objects, Outcomes, PushChoices, PushPlan, PushReport, Resources, Session, SupportedTypeRow,
@@ -133,10 +134,11 @@ pub(crate) fn failed(failure: Failure) -> PyErr {
     error
 }
 
-/// `{"code": 11, "message": "..."}`.
+/// `{"kind": "ServerError", "code": 11, "message": "..."}`: `kind` the name of the exception
+/// class the same failure raises from a singular call (`Kind::exception_name`).
 fn failure_into_py<'py>(py: Python<'py>, failure: &Failure) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
-    out.set_item("kind", format!("{:?}", failure.kind))?;
+    out.set_item("kind", failure.kind.exception_name())?;
     out.set_item("code", failure.code)?;
     out.set_item("message", &failure.message)?;
     Ok(out)
@@ -533,36 +535,51 @@ impl PySession {
         }
     }
 
-    /// The session, or `Kind::Busy` when another thread holds it.
+    /// The session, or `Kind::Busy` when another thread holds it, or
+    /// `Kind::ConnectionLost` when a panic left it half way through a call
+    /// (`lifecycle::lock_session`).
     fn session(&self) -> Result<MutexGuard<'_, Session>, Failure> {
-        match self.inner.try_lock() {
-            Ok(session) => Ok(session),
-            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => Err(Failure {
-                kind: Kind::Busy,
-                message: "this session is serving another request: a session takes one request at a time; \
-                          open one session per thread"
-                    .to_string(),
-                code: None,
-            }),
-        }
+        lock_session(&self.inner, false)
+    }
+
+    /// The session to end it: a poisoned one is taken too, since ending it is
+    /// all that is asked of it.
+    fn session_for_closing(&self) -> Result<MutexGuard<'_, Session>, Failure> {
+        lock_session(&self.inner, true)
     }
 
     /// Run `f` on the live session; refused by name on any other (REST).
+    /// `what` names the caller in the refusal.
     pub(crate) fn with_live<R>(
         &self,
+        what: &str,
         f: impl FnOnce(&retp_client::live::LiveSession) -> R,
     ) -> Result<R, Failure> {
         let session = self.session()?;
         match session.live() {
             Some(live) => Ok(f(live)),
-            None => Err(Failure {
-                kind: crate::session::Kind::Unsupported,
-                message: "subscribe needs an ETP WebSocket session: the REST API sends no notifications"
-                    .to_string(),
-                code: None,
-            }),
+            None => Err(needs_live(what)),
         }
+    }
+}
+
+/// A session that is dropped without `close()` or `with` (the garbage collector
+/// holds the GIL when it runs this) is closed **with the GIL released**: the
+/// live session joins its threads when it goes, and the thread that delivers a
+/// subscription's callback may be waiting for the GIL, which the thread that
+/// destroys the session would be holding - a deadlock. Closing first empties the
+/// session, so that what is dropped afterwards joins nothing.
+impl Drop for PySession {
+    fn drop(&mut self) {
+        let session = match self.inner.get_mut() {
+            Ok(session) => session,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        Python::attach(|py| {
+            py.detach(|| {
+                let _ = session.close();
+            })
+        });
     }
 }
 
@@ -621,16 +638,21 @@ impl PySession {
 
     /// End the session. Closing twice does nothing.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        py.detach(|| self.session()?.close()).map_err(failed)
+        py.detach(|| self.session_for_closing()?.close()).map_err(failed)
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
 
-    #[pyo3(signature = (*_args))]
-    fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<bool> {
-        py.detach(|| self.session()?.close()).map_err(failed)?;
+    /// Close. When the block is leaving on an exception, a close that fails (a
+    /// session another thread is using, say) is not raised: it would replace
+    /// the exception the caller has to see, and the session stays as it is.
+    #[pyo3(signature = (*args))]
+    fn __exit__(&self, py: Python<'_>, args: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<bool> {
+        let in_flight = args.get_item(0).is_ok_and(|kind| !kind.is_none());
+        let closed = py.detach(|| self.session_for_closing()?.close());
+        exit_outcome(in_flight, closed).map_err(failed)?;
         Ok(false)
     }
 
@@ -669,9 +691,12 @@ impl PySession {
         resources_into_py(py, &listed)
     }
 
-    /// One object, as a dictionary carrying its `$type`. Raises when the
-    /// object cannot be had.
-    fn get_object<'py>(&self, py: Python<'py>, uri: &str) -> PyResult<Bound<'py, PyAny>> {
+    /// One object: `(object, notes)`. `object` is a dictionary carrying its
+    /// `$type`; `notes` is a list of strings, what the tolerant reading had to
+    /// assume to read it (a type read under another name, a field defaulted or
+    /// repaired), **empty when it assumed nothing**. Raises when the object cannot
+    /// be had.
+    fn get_object<'py>(&self, py: Python<'py>, uri: &str) -> PyResult<(Bound<'py, PyAny>, Vec<String>)> {
         let uris = vec![uri.to_string()];
         let Objects {
             mut found,
@@ -681,21 +706,25 @@ impl PySession {
             return Err(failed(failure));
         }
         match found.pop() {
-            Some((_, fetched)) => loads(py, &fetched.json),
+            Some((_, fetched)) => Ok((loads(py, &fetched.json)?, fetched.notes)),
             None => Err(AnswerRefused::new_err(
                 "the server answered nothing for this object",
             )),
         }
     }
 
-    /// Objects by URI: `(objects, errors)`. `objects` maps a URI to its
-    /// dictionary; `errors` maps a URI to `{"kind", "code", "message"}`. A URI
-    /// that failed is in `errors`, never silently missing.
+    /// Objects by URI: `(objects, errors, notes)`. `objects` maps a URI to its
+    /// dictionary; `errors` maps a URI to `{"kind", "code", "message"}`, `kind`
+    /// the name of an exception class (`"ServerError"`, `"Unsupported"`...); `notes`
+    /// maps a URI to the list of strings the tolerant reading had to assume to read
+    /// that object, and holds **only the URIs that had any** (an object read
+    /// without assumption has no entry). A URI that failed is in `errors`, never
+    /// silently missing.
     fn get_objects<'py>(
         &self,
         py: Python<'py>,
         uris: Vec<String>,
-    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>, Bound<'py, PyDict>)> {
         let answered = py.detach(|| self.session()?.get_objects(&uris)).map_err(failed)?;
         let objects = PyDict::new(py);
         for (uri, fetched) in &answered.found {
@@ -705,7 +734,11 @@ impl PySession {
         for (uri, failure) in &answered.failed {
             errors.set_item(uri, failure_into_py(py, failure)?)?;
         }
-        Ok((objects, errors))
+        let notes = PyDict::new(py);
+        for (uri, said) in answered.notes() {
+            notes.set_item(uri, said)?;
+        }
+        Ok((objects, errors, notes))
     }
 
     /// Put objects (dictionaries carrying `$type`, or their JSON text) into a
@@ -928,7 +961,7 @@ impl PySession {
     /// Delete objects by URI: `(deleted, errors)`. `deleted` maps each URI
     /// the store deleted to the list of URIs it says it deleted with it
     /// (contained objects included); `errors` maps a URI it did not delete to
-    /// `{"kind", "code", "message"}`. `prune_contained` asks the store to drop
+    /// `{"kind", "code", "message"}` (`kind` an exception class name). `prune_contained` asks the store to drop
     /// the contained objects the deletion would orphan. Needs a session opened
     /// with `writing=True`.
     #[pyo3(signature = (uris, *, prune_contained = false))]

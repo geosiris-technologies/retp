@@ -11,6 +11,7 @@
 
 mod connect;
 mod errors;
+mod lifecycle;
 mod operations;
 mod push;
 mod scope;

@@ -50,7 +50,7 @@ returned as if it were complete.
 them: it is an upsert). It writes, so the session must be opened with
 `writing=True` (a read-only session raises `retp.Unsupported`). The answer is per
 dataspace: `created` lists the ones the store took, in the order given, and `errors`
-maps the ones it did not take to `{"kind", "code", "message"}`.
+maps the ones it did not take to `{"kind", "code", "name", "description", "message"}`.
 
 `custom_data` is sent with each dataspace. A list of strings goes as that list; a
 string is read as the command line's `--custom KEY=VALUE` reads it (a text with a

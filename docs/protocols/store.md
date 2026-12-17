@@ -272,6 +272,7 @@ with retp.connect(URL, token=TOKEN) as session:
     again = session.download(SPACE, "out/files")
     assert again["complete"], again
     assert again["written"] == 0 and again["already_there"] == first
+```
 
 ## Writing over what changed: `expected`, `overwrite`, `conflicts`
 

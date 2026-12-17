@@ -13,7 +13,7 @@ data objects (RESQML, WITSML, PRODML), data arrays and streams with a server,
 including OSDU's Reservoir DDMS. `retp` is its Rust implementation: encode and
 decode, hold a session, talk to a server, and check one.
 
-> **Status: early.** Version 0.4 is on crates.io; the API will still move. This
+> **Status: early.** Version 0.6 is on crates.io; the API will still move. This
 > repository replaces the proof of concept `etp-rs`. The energyml crates it
 > builds on come from crates.io, like any other dependency.
 
@@ -63,27 +63,11 @@ retp shell wss://etp.example.com/etp
 retp mcp wss://etp.example.com/etp --dataspace demo
 ```
 
-Writing: send an EPC package, in islands of short transactions, so that a lost
-connection costs one island and not the model.
-
-```sh
-# What the push would send; nothing is sent, no session is opened
-retp push wss://etp.example.com/etp model.epc demo --plan
-
-# Send it; a journal and reconnection let a stopped push start again
-retp push wss://etp.example.com/etp model.epc demo --journal push.jsonl --reconnect 3
-```
-
-Servers by name, their secrets by reference and never by value:
-
-```sh
-retp server add azure-test wss://etp.example.com/etp \
-    --auth azure --tenant TENANT_ID --client-id APP_ID \
-    --scope 'api://APP_ID/.default' --client-secret-from env:AZURE_TEST_SECRET
-retp azure-test dataspaces
-```
-
-Secrets go through the environment (`ETP_TOKEN`, `ETP_USER`, `ETP_PASSWORD`,
+Writing: `retp push` sends an EPC package in islands of short transactions
+(`--plan` says what it would send; `--journal` and `--reconnect` let a stopped
+push start again). Servers can be kept by name in a catalogue
+(`retp server add`), their secrets by reference and never by value; secrets go
+through the environment (`ETP_TOKEN`, `ETP_USER`, `ETP_PASSWORD`,
 `ETP_CLIENT_SECRET`), not the command line. See [docs/cli.md](docs/cli.md).
 
 To judge a server rather than use it:
@@ -107,9 +91,11 @@ pip install retp          # the Python package, imported as `retp`
 ```
 
 A Python client over the Rust stack: sessions, dataspaces, EnergyML objects as
-dictionaries, arrays as numpy arrays, and `session.push_epc(path, dataspace)` to
-send an EPC package (`retp.plan_push` says what it would send, and the report
-says why a push stopped). It carries nothing the Rust library does not have. See [docs/python.md](docs/python.md).
+dictionaries, arrays as numpy arrays, transactions, notifications, and
+`session.push_epc(path, dataspace)` to send an EPC package. It carries nothing the
+Rust library does not have. See [docs/python.md](docs/python.md) (with the notes for
+moving from an earlier release) and, protocol by protocol, [ETP protocols by
+example](docs/protocols/README.md).
 
 ## Claude Code plugin
 
@@ -129,9 +115,12 @@ See [docs/claude-plugin.md](docs/claude-plugin.md).
 ## Documentation
 
 - [Library usage](docs/client.md), [command line](docs/cli.md) and [Docker](docs/docker.md)
+- [Python bridge](docs/python.md) and [ETP protocols by example](docs/protocols/README.md)
+- [Growing data objects](docs/growing.md) and the [MCP server](docs/mcp.md)
 - [The Claude Code plugin](docs/claude-plugin.md)
 - [What the conformance checker judges](docs/conformance.md)
 - [Architecture decisions](docs/adr/README.md)
+- Bugs and questions: [GitHub issues](https://github.com/geosiris-technologies/retp/issues); security: [SECURITY.md](SECURITY.md); contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Related
 

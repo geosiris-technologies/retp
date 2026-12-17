@@ -36,7 +36,7 @@ with retp.connect("wss://etp.example.org/", token=token) as session:
 |---|---|
 | `url` | `ws://` or `wss://` URL of the ETP endpoint; with `rest=True`, the `http://` or `https://` URL of the Reservoir DDMS REST API. An HTTP URL without `rest=True` is refused (`ValueError`) |
 | `token` | an OAuth 2.0 bearer token, without its scheme. It is handed to the Rust client and kept nowhere else: not in `repr`, not in `url`, not in an error |
-| `partition` | an OSDU data partition, for OSDU's Reservoir DDMS: sent as the header `data-partition-id`. The other headers a server may want are not bridged yet |
+| `partition` | an OSDU data partition, for OSDU's Reservoir DDMS: sent as the header `data-partition-id`. Other headers: `headers` |
 | `insecure` | do not check the certificate (said in `session.warnings`) |
 | `writing` | announce that this session writes (adds the Transaction protocol). A session without it refuses to write, by name |
 | `types` | qualified types to ask for (`resqml22.*`); every release when empty, plus what the server announces |
@@ -44,6 +44,14 @@ with retp.connect("wss://etp.example.org/", token=token) as session:
 | `at_once` | requests of one operation in flight at once (default 4; 1 sends them one after the other) |
 | `rest` | talk to the Reservoir DDMS REST API instead of an ETP WebSocket (see below) |
 | `user`, `password`, `token_url`, `azure_tenant`, `cognito_region`, `client_id`, `client_secret`, `oauth_scope` | the other logins of the command line, when no `token` is given (see below) |
+| `headers` | HTTP headers sent with the opening request and every REST request, `{"name": "value"}`; one the client sets itself, or a malformed one, is refused by name, and the value of a sensitive one is never shown (see [Headers](#headers-error-codes-conflicts-progress)) |
+| `token_source` | a callable that gives the token each time one is needed (opening, a REST request, `renew()`), instead of `token` and the other logins; giving both is refused (see below) |
+| `server` | the name of a server of the command line's catalogue, instead of `url` and the login (see below) |
+| `confirm` | with `server`, the server's own name, typed: what a catalogue entry marked `protected` asks before a session that writes |
+
+A `url` that carries credentials (`wss://user:pass@host`) is refused by name
+(`ValueError`): a URL is shown in `repr(session)`, in `session.url` and in error
+messages, so a secret never goes in it. Give the token, or `user` and `password`.
 
 Keep the token out of the command line and out of source files: read it from the
 environment or a secret store.
@@ -97,7 +105,9 @@ session = retp.connect(
 )
 ```
 
-The bridge reads no environment variable itself: pass what `os.environ` holds.
+With a `url`, the bridge reads no environment variable itself: pass what `os.environ`
+holds. With `server=`, it reads the secrets the catalogue's entry refers to (an
+environment variable or a file; see the section on the catalogue below).
 A login that lacks a part (a user without a password) raises `ValueError`
 before any request; an authorization server that says no raises
 `AuthorizationNeeded`; one that cannot be reached raises `SessionRefused`; a
@@ -155,7 +165,9 @@ for kind in session.supported_types("demo", count=True):
 `sources` only (ETP section 22.3.1), and refuses the others before sending
 (`NotSent`). `supported_types(..., empty=True)` also lists the types the store
 supports and holds none of. A listing that a server cut short with an error
-raises `retp.ServerError`; it is not returned as if it were complete.
+raises `retp.Incomplete`, with what arrived in `.report` (`"dataspaces"`, `"resources"`
+and `"edges"`, or `"types"`) and the server's error in `.report["ended_by"]`; it is
+not returned as if it were complete.
 
 Each dataspace carries its `custom_data` as plain values: a string, a number, a
 flag, a list of strings (OSDU's `owners`, `viewers`, `legaltags`, and on some deployments
@@ -337,7 +349,7 @@ print(plan["left_out"], plan["dangling"], plan["skipped"])
 ```
 
 Its keywords are `push_epc`'s, with the same defaults, for what decides the
-plan: `objects_per_island`, `bytes_per_island`, `only`, `well_known`, `json`,
+plan: `objects_per_island`, `bytes_per_island`, `only`, `well_known`, `format`,
 `journal`. The dataspace is required: the destination URIs are in it, and a
 journal is kept for one dataspace. A journal is read, never created nor
 repaired; what it records is left out, in `plan["skipped"]`. `skip_present`
@@ -359,7 +371,7 @@ refuses an island and `split=` cuts it, or the connection keeps falling on one.
 | `only` | these objects alone, each by URI (of the package, or of the same object in another dataspace) or by uuid (`--only`); a name the source does not hold is refused |
 | `well_known` | also push the official dictionary's `PropertyKind`s the objects reference without holding (`--well-known`) |
 | `one_by_one` | the arrays one per message, one after the other (`--one-by-one`) |
-| `json` | send JSON Energistics, what the Reservoir DDMS REST API takes (`--json`); XML otherwise |
+| `format` | `"xml"` (the default) or `"json"`: JSON Energistics, what the Reservoir DDMS REST API takes (`--json`). The older `json=True` still works, with a `DeprecationWarning`, and is refused together with `format` |
 | `skip_present` | leave out what the dataspace holds already: an object listed there under its URI, each of its arrays there with the same dimensions (`--skip-present`); the content is not compared |
 | `journal` | a file (a `str` or a path) where each island is recorded as it commits; a push given the same file leaves out what it records (`--journal`) |
 | `split` | `"halve"` or `"single"`: an island the store refuses as a whole is sent again in two halves, or one object per transaction (`--split`); `None`, the default, stops at it |
@@ -550,24 +562,28 @@ a write that fails, and what was written stays. A build without the `hdf5` featu
 ### A dataspace into a directory
 
 ```python
-report = session.download("demo", "out/demo", types=["resqml20.*"], retries=5)
-if not report["complete"]:
+try:
+    report = session.download("demo", "out/demo", types=["resqml20.*"], reconnect=5)
+except retp.Incomplete as incomplete:
+    report = incomplete.report         # the same dictionary, `complete` is False
     print(report["failed"], report["unnamed"], report["listing_cut_short"])
 ```
 
 `download` is `retp_client::download::download_resumable`, as `retp etp download`
-is: one file per object (`<type>_<uuid>.<ext>`), by batches of `batch` objects.
+is: one file per object (`<type>_<uuid>.<ext>`), by batches of `batch_size` objects.
 **The files already there are its journal**: each is written under a temporary name
 and renamed once complete, so a call made again goes on where a stopped one
 stopped, even after the process died (`overwrite=True` writes them again). A lost
 connection opens a new session (as `connect` opened this one) and asks the batch
-again, a batch that keeps failing is halved, and after `retries` failures in a row
-the call raises: `ConnectionLost` (naming how many files were written before),
-or `LocalError` when a file cannot be written. It returns `{"listed", "written",
-"already_there", "failed", "unnamed", "listing_cut_short", "setbacks", "complete"}`
-(`failed` maps a URI to its `Failure`, `setbacks` says in words what the run did to
-go on): **check `complete`**, a call that returns is not necessarily a download in
-full. Each file is the object as the server sent it (`format="xml"` or `"json"`,
+again, a batch that keeps failing is halved, and after `reconnect` new sessions in a
+row (0: never, as `push`'s `reconnect`) the call raises: `ConnectionLost` (naming how
+many files were written before), or `LocalError` when a file cannot be written. It
+returns `{"listed", "written", "already_there", "failed", "unnamed",
+"listing_cut_short", "setbacks", "complete"}` (`failed` maps a URI to its `Failure`,
+`setbacks` says in words what the run did to go on) **when the download is complete**.
+One that is not (an object the store answered with an error, a listing cut short, a
+listed URI that names no object) raises `retp.Incomplete`, with that same dictionary in
+`.report`: the files written stay, and the same call goes on from them. Each file is the object as the server sent it (`format="xml"` or `"json"`,
 one the session agreed), not an EnergyML dictionary.
 
 ## Arrays
@@ -618,8 +634,9 @@ session.put_subarray(uri, path, [0, 0], points[:1000], declared=[1000000, 3])
 `put_arrays(uri, arrays, one_by_one=False)` is DataArray's `PutDataArrays`
 (`retp_client::arrays::write_arrays_with`): `arrays` maps each array's path in the
 resource to a numpy array, whose **shape is the array's dimensions**. It returns
-`(done, errors)`, keyed by path as `array_metadata` is: nothing asked is missing
-from both. Each array answers for itself: one whose values do not fill its
+`(done, errors)`: `done` the paths the store took, `errors` keyed by path (as
+`array_metadata`'s is, whose `found` is a list of infos, each carrying its `path`): nothing
+asked is missing from both. Each array answers for itself: one whose values do not fill its
 dimensions never leaves (`errors[path]["kind"]` is `"ValueError"`), one the store
 refuses carries its code, and the others go through. The arrays go together, as
 many per message as the negotiated size allows, and one too big for a message is
@@ -699,10 +716,11 @@ session.replace_parts_by_range(growing_uri, interval, {"s2": new_xml})   # atomi
   the index makes no annotation: compare the end in `parts_metadata` too.
 - An interval is a dictionary in the ETP Avro JSON encoding of an `IndexInterval`, which
   `retp.md_interval(min, max, uom, depth_datum="")` makes for measured depths.
-- `get_parts_by_range` returns `(parts, ended_by)`. A store that answers more than its
+- `get_parts_by_range` returns the parts, `{uid: bytes}`. A store that answers more than its
   `MaxResponseCount` stops with an error after the parts it sent: the parts are real and the
-  range is **not whole**, so the error is returned, not dropped. `overlapping=True` also brings
-  a part that only overlaps the interval.
+  range is **not whole**, so the call raises `retp.Incomplete`, with the parts that came in
+  `.report["parts"]` and the error in `.report["ended_by"]`; it never returns them as if the
+  range were whole. `overlapping=True` also brings a part that only overlaps the interval.
 - `put_growing_headers([{"uri": ..., "data": xml, "name": ..., "format": "xml"}])` creates
   the object (without parts) or replaces its header; a store that holds it already refuses a
   header that carries parts (`EUPDATEGROWINGOBJECT_DENIED`, code 23).
@@ -718,9 +736,11 @@ def stations():
     for md in range(1000, 1100, 10):
         yield {"uid": f"md-{md}", "data": station_xml(md), "index": float(md)}
 
-report = session.write_parts(growing_uri, stations(), batch_size=10, period=0.5,
-                             journal="sent.jsonl")
-if not report["complete"]:
+try:
+    report = session.write_parts(growing_uri, stations(), batch_size=10, period=0.5,
+                                 journal="sent.jsonl")
+except retp.Incomplete as incomplete:
+    report = incomplete.report         # the same dictionary, `complete` is False
     print(report["stopped"], report["detail"], report["refusal"])
 ```
 
@@ -731,18 +751,20 @@ that is not full, `period` seconds between two messages) and stops when the iter
 or a bound is reached (`idle_timeout`, `max_parts`, `max_duration`, in seconds). The header
 must exist first (`put_growing_headers`). It returns `{"sent", "acknowledged", "refused",
 "skipped", "batches", "stopped", "detail", "refusal", "complete"}`; `stopped` is one of
-`source_ended`, `idle_timeout`, `max_parts`, `max_duration`, `refused`, `failed`. **Check
-`complete`**: it is true only when the write stopped cleanly and no part was refused (with
-`keep_going=True` a run can end cleanly after refusals). By default the writer stops at the
-first refused part, and `refusal` names it with the store's answer. A write that stops is a
-report, never an exception, so that the count of parts sent is not lost; an iterable that
-raises ends the write as `failed` with its words in `detail`.
+`source_ended`, `idle_timeout`, `max_parts`, `max_duration`, `refused`, `failed`. The report
+is **returned only when the write is complete**: it stopped cleanly and no part was refused
+(with `keep_going=True` a run can end cleanly after refusals, and is not complete). Any other
+end raises `retp.Incomplete` with the same dictionary in `.report`, so that the count of parts
+sent is not lost: by default the writer stops at the first refused part, and `refusal` names
+it with the store's answer; an iterable that raises an `Exception` ends the write as `failed`
+with its words in `detail`. What the iterable raises that is not an `Exception`
+(`KeyboardInterrupt`, `SystemExit`) is raised again once the writer has stopped.
 
 `journal` records each part sent and its answer (JSON Lines); with `resume=True` the parts
 it records as acknowledged are left out and the journal is added to. The session is held for
 the whole run: another thread gets `SessionBusy`.
 
-`write_rows(uri, lines, rows="jsonl" | "csv", parts="xml" | "trajectory-station", ...)` is the
+`write_rows(uri, lines, row_format="jsonl" | "csv", part_format="xml" | "trajectory-station", ...)` is the
 same over rows of text (the lines an iterable gives), parsed as `retp etp put-parts` parses
 them: rows that carry the part's XML, or the numbers of a WITSML 2.1 trajectory station
 (`md`, `incl`, `azi`) from which the library builds it, with `md_uom`, `angle_uom`,
@@ -751,7 +773,8 @@ them: rows that carry the part's XML, or the numbers of a WITSML 2.1 trajectory 
 ## Failures
 
 All exceptions derive from `retp.RetpError`, apart from `ValueError` for a wrong
-argument.
+argument (and `TypeError` for a `values` array whose element type does not cross, and
+for a `to=` that is neither a path nor a callable).
 
 | Exception | Meaning | What to do |
 |---|---|---|
@@ -766,12 +789,15 @@ argument.
 | `TimedOut` | no answer in time | retry or give up |
 | `AnswerRefused` | the answer could not be taken | report it |
 | `LocalError` | an object or a package could not be read or written locally | fix the data |
-| `PushIncomplete` | a push did not go through in full (`.report`) | read the report |
+| `Incomplete` | a call did not go through in full: a download or a write that is not complete, a list or a range the server cut short (`.report` holds all of it) | read the report |
+| `PushIncomplete` | a push did not go through in full (`.report`); an `Incomplete` | read the report |
 
 A call never returns an empty result to mean "not supported" or "not found":
 plural reads, deletions and dataspace writes return a pair, what went through
-and `errors`, so that nothing is silently missing; a push raises
-`PushIncomplete` when it did not go through in full.
+and `errors`, so that nothing is silently missing; a result that is not whole is
+never returned as if it were: a push raises `PushIncomplete`, and a download, a write,
+a list or a range raises `Incomplete`, when it did not go through in full (one rule,
+and `PushIncomplete` is an `Incomplete`).
 
 ## Notifications
 
@@ -794,9 +820,16 @@ with retp.connect(url, token=token) as session:
 A subscription that is not closed (no `close()`, no `with`) keeps its route and
 its subscription on the server until the session ends. `close()` that could not be
 made (`SessionBusy`) leaves the subscription open: `closed` stays `False`, call it
-again. A callback runs on the session's dispatcher thread, with the GIL: a slow one
-delays every destination, and it should not call the session it is attached to
-(TODO(verify): whether that deadlocks or only waits).
+again. On a session that was closed, `close()` marks the subscription closed and raises
+`ConnectionLost` (it ended with the session); leaving a `with` block never raises for it.
+A subscription made on an earlier connection of the same session (a push that reconnects
+opens a new one) is ended without a request: its route would otherwise be taken for
+another subscription's. A callback runs on the session's dispatcher thread, with the
+GIL: a slow one delays every destination (not the answers to requests, which the session's
+own thread reads). It may call the session it is attached to: the dispatcher thread only
+calls destinations, so the request is served, or refused with `SessionBusy` when another
+thread has a request out (one at a time per session). It must not close the session: closing
+waits for the dispatcher thread, the one the callback runs on.
 
 A server that offers no StoreNotification refuses by name (`NotSent`). Each
 change is the JSON object the Rust library writes (`retp_client::live::as_json`):
@@ -877,7 +910,9 @@ build does not know (`ignored`) and what it said against the specification and w
 `retp.probe(url, ...)` reads the capabilities document a server serves before any session
 (ETP v1.2 section 4.3.1) with the keywords of `connect` for the request (`token`, `headers`,
 `partition`, `insecure`, the logins). A failed request is `SessionRefused`, a body that is not the
-document `AnswerRefused`, a URL that is not an ETP WebSocket's `ValueError`.
+document `AnswerRefused`, a URL that is not an ETP WebSocket's `ValueError`. The dictionary it
+returns has a `"warnings"` list: what `connect` would warn of for the same arguments (plain
+text, a certificate that was not checked with `insecure=True`).
 
 ## Headers, error codes, conflicts, progress
 
@@ -898,8 +933,10 @@ code, or one the specification does not define); an entry of an `errors` diction
 
 ```python
 known = {r["uri"]: r["store_last_write"] for r in session.resources("demo")["resources"]}
-report = session.put_objects("demo", objects, expected=known)   # refuses what changed since
-report["conflicts"]        # [{"uri", "taken", "store"}], "store" None if deleted since
+try:
+    session.put_objects("demo", objects, expected=known)   # refuses what changed since
+except retp.PushIncomplete as stopped:
+    stopped.report["conflicts"]    # [{"uri", "taken", "store"}], "store" None if deleted since
 session.put_objects("demo", objects, expected=known, overwrite=True)   # send them anyway
 
 changes = session.changes_since("demo", last_seen)
@@ -1003,3 +1040,16 @@ and these are grouped in one release). The next release after 0.5.0 carries them
   `"ServerError"`, `"SessionBusy"`, `"LocalError"`, `"RetpError"`; the other names
   (`"Unsupported"`, `"NotSent"`, `"TimedOut"`...) are unchanged. A bad argument is
   `"ValueError"`. Search your code for `["kind"] ==` on an `errors` dictionary.
+- **A list the server cut short raises `Incomplete`, not `ServerError`.** `dataspaces`,
+  `resources` and `supported_types` used to raise `ServerError` for a list that ended with
+  an error and lose what had arrived. They now raise `retp.Incomplete` (a `RetpError`, not a
+  `ServerError`), with what arrived in `.report` and the server's error in
+  `.report["ended_by"]`. Search your code for `except retp.ServerError` around these calls.
+  `retp.Incomplete` is also the base of `PushIncomplete`, so `except retp.Incomplete` catches
+  both.
+- **`json=True` of `put_objects`, `push_epc` and `plan_push` is deprecated** for
+  `format="json"` (`format="xml"` is the default). The old keyword still works and raises a
+  `DeprecationWarning`; giving both is a `ValueError`.
+- **`get_objects` refuses a URI given twice** (`ValueError`), as the other plural calls do:
+  it used to put the object in `objects` and in `errors`.
+- **`push_epc` and `plan_push` take a path-like object** (`pathlib.Path`) as well as a `str`.

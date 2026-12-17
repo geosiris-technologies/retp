@@ -30,9 +30,9 @@ Bound, function by function (Python name, then the Rust item it calls):
 | `Session.dataspaces()` | `retp_client::list_dataspaces`; each `customData` value through `retp_client::custom_data_json` |
 | `Session.resources(dataspace, depth=, scope=, types=, edges=, count=)` | `retp_client::list_resources` with a `ResourceQuery`; `dataspace_uri` |
 | `Session.get_object(uri)`, `get_objects(uris)` | `retp_client::get_data_objects` (format `xml`), then `energyml_etp_store::read_object`, then `energyml_core::json::write_string` |
-| `Session.put_objects(dataspace, objects, objects_per_island=, bytes_per_island=, only=, well_known=, one_by_one=, json=, skip_present=, journal=, split=, split_limit=, reconnect=, reconnect_pause=, resume_session=)` | `energyml_core::json::read_string`, `EpcStore::put` (in memory), then `energyml_etp_store::push::push` (see gap G1), as `push_epc` |
-| `Session.push_epc(path, dataspace, objects_per_island=, bytes_per_island=, only=, well_known=, one_by_one=, json=, skip_present=, journal=, split=, split_limit=, reconnect=, reconnect_pause=, resume_session=)` | `energyml_storage::EpcStore::open`, then `energyml_etp_store::push::push` with the `Options` the command line's `push` builds (`PushChoices::options`, `retp-cli`'s `push_options`); `push::chosen` for `only`; with `reconnect`, `push::push_resumable` over `native::Resuming` (`PushChoices::resuming`), whose sessions are opened as `connect` opened this one, and `push::reconnecting` for the `Retry`; with `resume_session`, `Resuming::ask`, so that each new connection is `LiveSession::connect_resuming` (OSDU's `ResumeSession`, an extension, off by default); the report's `refusals`, `skipped`, `splits`, `reconnections`, `reopened` are `push::Report`'s; `stop` is `push::Report::diagnosis` (its `cause` `push::Cause`, whose `named` and `more` are the references a server that names them lists, `push::NamedReference`; its `code` is the store's, for a transaction it would not open too); the push rolls back its own transaction after a refused commit, the bridge's `commit` never does, each refusal's `cause` `push::Refusal::cause`; the island rows' `units` and `cycles` are `push::Island::units` and `Island::cycles` |
-| `retp.plan_push(path, dataspace, objects_per_island=, bytes_per_island=, only=, well_known=, json=, skip_present=, journal=)` | no session: `energyml_storage::EpcStore::open`, then `energyml_etp_store::push::dry_run` with the `Options` `push_epc` builds (`PushChoices::options`); `push::chosen` for `only`; `skip_present` refused by `dry_run` (`NoPlan::NeedsDestination`, a `ValueError`); the island rows' `destinations` are `push::Plan::destinations_of` |
+| `Session.put_objects(dataspace, objects, objects_per_island=, bytes_per_island=, only=, well_known=, one_by_one=, format=, skip_present=, journal=, split=, split_limit=, reconnect=, reconnect_pause=, resume_session=)` | `energyml_core::json::read_string`, `EpcStore::put` (in memory), then `energyml_etp_store::push::push` (see gap G1), as `push_epc` |
+| `Session.push_epc(path, dataspace, objects_per_island=, bytes_per_island=, only=, well_known=, one_by_one=, format=, skip_present=, journal=, split=, split_limit=, reconnect=, reconnect_pause=, resume_session=)` | `energyml_storage::EpcStore::open`, then `energyml_etp_store::push::push` with the `Options` the command line's `push` builds (`PushChoices::options`, `retp-cli`'s `push_options`); `push::chosen` for `only`; with `reconnect`, `push::push_resumable` over `native::Resuming` (`PushChoices::resuming`), whose sessions are opened as `connect` opened this one, and `push::reconnecting` for the `Retry`; with `resume_session`, `Resuming::ask`, so that each new connection is `LiveSession::connect_resuming` (OSDU's `ResumeSession`, an extension, off by default); the report's `refusals`, `skipped`, `splits`, `reconnections`, `reopened` are `push::Report`'s; `stop` is `push::Report::diagnosis` (its `cause` `push::Cause`, whose `named` and `more` are the references a server that names them lists, `push::NamedReference`; its `code` is the store's, for a transaction it would not open too); the push rolls back its own transaction after a refused commit, the bridge's `commit` never does, each refusal's `cause` `push::Refusal::cause`; the island rows' `units` and `cycles` are `push::Island::units` and `Island::cycles` |
+| `retp.plan_push(path, dataspace, objects_per_island=, bytes_per_island=, only=, well_known=, format=, skip_present=, journal=)` | no session: `energyml_storage::EpcStore::open`, then `energyml_etp_store::push::dry_run` with the `Options` `push_epc` builds (`PushChoices::options`); `push::chosen` for `only`; `skip_present` refused by `dry_run` (`NoPlan::NeedsDestination`, a `ValueError`); the island rows' `destinations` are `push::Plan::destinations_of` |
 | `Session.reauthorize(token)` | `Credentials::bearer`, then `native::Remote::reauthorize`; accepted, the credentials a push that reconnects opens its sessions with |
 | `retp.uri(dataspace, qualified_type, uuid, version=)` | `EtpUri::object_versioned`, read back by `EtpUri::parse` |
 | `Session.array_metadata(uri, paths)` | `retp_client::arrays::array_metadata` |
@@ -47,7 +47,7 @@ Bound, function by function (Python name, then the Rust item it calls):
 | `Session.channel_metadata(uris)` | `retp_client::channels::channel_metadata`; `retp_avro::Avro::to_json` |
 | `Session.get_ranges(ranges)` | `retp_client::channels::get_ranges`; `Avro::from_json_str`, `to_json`; `native::random_uuid` |
 | `Session.download_epc(dataspace, types=, uris=, arrays=, references=, path=)` | `energyml_etp_store::pack::pack`; with `path`, `pack::save_with` over `energyml_storage::hdf5::Hdf5Backend` (the `hdf5` feature; without it `pack::save` refusing each array by name), the library's refusal of a file name that leaves the archive's folder kept as a `LocalError`; returns `pack::Saved` and the package's `left_out` and `taken` |
-| `Session.download(dataspace, directory, types=, format=, batch=, overwrite=, retries=)` | `retp_client::download::download_resumable` over `native::Reopen` (the sessions are opened as `connect` opened this one); the run's `Setback`s told in words, `DownloadReport` flattened (`DownloadReport::complete` read, not decided); a `Stopped` run raised: `RunError::GaveUp` is a `ConnectionLost`, `RunError::Refused` and `DownloadError::Client` the library's `ClientError` kind, `DownloadError::Io` a `LocalError` |
+| `Session.download(dataspace, directory, types=, format=, batch_size=, overwrite=, reconnect=)` | `retp_client::download::download_resumable` over `native::Reopen` (the sessions are opened as `connect` opened this one); the run's `Setback`s told in words, `DownloadReport` flattened (`DownloadReport::complete` read, not decided; a report that is not complete raises `Incomplete`); `reconnect` is `push::reconnecting`'s count of new sessions, 0 never; a `Stopped` run raised: `RunError::GaveUp` is a `ConnectionLost`, `RunError::Refused` and `DownloadError::Client` the library's `ClientError` kind, `DownloadError::Io` a `LocalError` |
 | `Session.put_arrays(uri, arrays, one_by_one=)` | `energyml_etp_store::convert::arrays::array_to_wire` (or `booleans_to_wire`, for flags), the one door from typed values to the wire `Array`, then `retp_client::arrays::write_arrays_with` (`PutDataArrays`, `Grouping::Together` or `OneByOne`); each array answers for itself, keyed by path |
 | `Session.declare_array(uri, path, dimensions, dtype, preferred=)` | `retp_client::arrays::declare_arrays` (`PutUninitializedDataArrays`); the logical and transport types of `dtype` are the ones `array_to_wire` gives an array of no value of that element type, not a table of the bridge |
 | `Session.put_subarray(uri, path, start, values, declared=)` | `array_to_wire` for the block, then `retp_client::arrays::write_subarrays` (`PutDataSubarrays`); `declared` is `SubarrayWrite::declared`, the library's check that the block lies inside |
@@ -76,12 +76,12 @@ arguments into those types and the answers into dictionaries.
 | `Session.growing_headers(uris, format=)` | `get_growing_headers`; the object's `Resource` through `Avro::to_json`, its bytes as `bytes` |
 | `Session.put_growing_headers(headers)` | `put_growing_headers` (`PutGrowingDataObjectsHeader`); needs `writing` |
 | `Session.get_parts(uri, uids, format=)` | `get_parts` |
-| `Session.get_parts_by_range(uri, interval, overlapping=, format=)` | `get_parts_by_range`; the `Listed`'s `ended_by` is returned beside the parts, never dropped; `interval` read by `IndexInterval::from_json_str` |
+| `Session.get_parts_by_range(uri, interval, overlapping=, format=)` | `get_parts_by_range`; the `Listed`'s `ended_by` is an error that ends the answer early: the call raises `Incomplete` with the parts that came in its report, never returns them as a whole range; `interval` read by `IndexInterval::from_json_str` |
 | `Session.put_parts(uri, parts, format=)` | `put_parts`; needs `writing` |
 | `Session.delete_parts(uri, uids)` | `delete_parts`; needs `writing` |
 | `Session.replace_parts_by_range(uri, interval, parts=, overlapping=, format=)` | `replace_parts_by_range`; its one error is raised (the operation is all or nothing); needs `writing` |
 | `Session.parts_changes(uris, since, latest_only=)` | `change_annotations`; `since` is the store's UTC microseconds |
-| `Session.write_parts(uri, parts, ...)` | `growing::writer::GrowingWriter::run` over a source that asks the Python iterable for each item; options are `WriterOptions`, `journal` is `Journal::create` (or `append` with `resume`, leaving out `acknowledged_uids`); the report is `WriteReport`, `complete` is `WriteReport::is_complete`; needs `writing` |
+| `Session.write_parts(uri, parts, ...)` | `growing::writer::GrowingWriter::run` over a source that asks the Python iterable for each item; options are `WriterOptions`, `journal` is `Journal::create` (or `append` with `resume`, leaving out `acknowledged_uids`); the report is `WriteReport`, `complete` is `WriteReport::is_complete`, and a report that is not complete raises `Incomplete`; needs `writing` |
 | `Session.write_rows(uri, lines, ...)` | the same, over `ParsedLines` and a `RowParser` (`PartsFrom`, `RowFormat`, `StationUnits`) |
 | `retp.md_interval(min, max, uom, depth_datum=)` | `growing::md_interval`, `Avro::to_json` |
 
@@ -93,11 +93,15 @@ Decisions:
   The Python form is `write_parts` over an iterable (the library's `PartSource` behind it).
   `None` from the iterable is "nothing yet" (`Polled::Nothing`: the writer listens, so the session
   stays alive). The GIL is released while the writer sends and waits, and taken for each item.
-- **A write that stops is a report, not an exception.** The parts sent before a stop are real: the
-  report says how many (`sent`, `acknowledged`, `refused`, `skipped`), why it stopped (`stopped`,
-  `detail`, `refusal`) and `complete`. A source that raises ends the write as a `failed` stop with
-  its words; it is not re-raised, which would hide the count. Only what prevents the start (a
-  journal that does not open, a bad option, a read-only session) raises.
+- **A write that stops short raises `Incomplete`, which carries the report.** The parts sent before
+  a stop are real: the report says how many (`sent`, `acknowledged`, `refused`, `skipped`), why it
+  stopped (`stopped`, `detail`, `refusal`) and `complete`; it is returned when the write is
+  complete and is `Incomplete.report` otherwise, so the count is never lost and a result that is not
+  whole is never returned as if it were (the one rule for every call, section 4). A source that
+  raises an `Exception` ends the write as a `failed` stop with its words; one that raises something
+  that is not an `Exception` (`KeyboardInterrupt`) stops the writer the same way and is raised again
+  after. Only what prevents the start (a journal that does not open, a bad option, a read-only
+  session) raises something else.
 - **Plain data crosses as Python data**: a part is a uid and `bytes` (or `str`, UTF-8), parts are
   `{uid: data}`; headers and annotations are what the library's `Avro::to_json` writes.
 - Keyed answers come back **in the order asked**, `(found_or_written, errors)` as for
@@ -136,8 +140,8 @@ both already speak:
   are the same convention on both sides. Arrays do not follow by themselves
   (`session.put_arrays(uri, {path: ndarray})` writes them, once the object is there), and dependencies between the objects are the
   caller's business unless they go in the same call.
-- **A dataspace to an `Epc`**: `session.get_object(uri)` gives a dictionary that
-  `Epc.put` accepts; arrays do not follow until `read_array` is paired with
+- **A dataspace to an `Epc`**: `session.get_object(uri)` gives `(object, notes)`, `object` a
+  dictionary that `Epc.put` accepts; arrays do not follow until `read_array` is paired with
   `Epc.write_array`, which is the caller's loop (nothing is lost, but nothing is
   planned either). The proper path is `session.download_epc(dataspace)`
   (`energyml_etp_store::pack`): the package's bytes and its arrays, in memory;
@@ -201,7 +205,7 @@ then each `Kind` becomes an exception class in `bindings.rs`:
 
 | Rust | Kind | Python | What the caller does |
 |---|---|---|---|
-| bad argument (bridge) | `BadArgument` | `ValueError` | fix the call |
+| bad argument (bridge) | `BadArgument` | `ValueError` (a `TypeError` for a `values` array of a type that does not cross, and for a `to=` that is neither a path nor a callable) | fix the call |
 | `Invalid`, `Send` | `NotSent` | `NotSent` | fix the request; the session is untouched |
 | the session's lock held by another thread (bridge) | `Busy` | `SessionBusy` (a `NotSent`) | one session per thread, or wait |
 | `Offer`, `Refused`, `HandshakeRefused` | `SessionRefused` | `SessionRefused` | change the offer or server |
@@ -213,7 +217,8 @@ then each `Kind` becomes an exception class in `bindings.rs`:
 | server `ErrorInfo` (per object or array) | `Server` | `ServerError` with `.code`, or an entry of the `errors` dict | depends on the code |
 | unsupported case | `Unsupported` | `Unsupported` | use another route |
 | object does not read/write, package does not open | `Local` | `LocalError` | fix the data |
-| push not in full | (report) | `PushIncomplete` with `.report` | read the report |
+| push not in full | (report) | `PushIncomplete` (an `Incomplete`) with `.report` | read the report |
+| download, write, list or range not whole | (report, or `ended_by`) | `Incomplete` with `.report` | read the report |
 | `LoginError::Invalid` | `BadArgument` | `ValueError` | fix the login |
 | `LoginError::Http` | `SessionRefused` | `SessionRefused` | reach the authorization server |
 | `LoginError::Refused` | `AuthorizationNeeded` | `AuthorizationNeeded` | log in again |
@@ -235,8 +240,12 @@ Rules kept:
   `read_array`) raises. The same URI twice in one keyed request is refused
   (`ValueError`): the answer is keyed by it, and one of the two would read as
   unanswered.
-- A listing a server cut short with an error is refused (`ServerError`), not
-  returned as a complete list. The partial list is lost by this (gap G5).
+- **One rule for a result that is not whole: raise `Incomplete`**, a `RetpError` that carries the
+  full report in `.report` (`PushIncomplete` is a subclass of it, kept because it was published). A
+  listing a server cut short with an error (`dataspaces`, `resources`, `supported_types`), a range
+  cut short (`get_parts_by_range`), a download or a write whose report says `complete=False` raise
+  it; what arrived is in the report (gap G5 is lifted: the partial list is no longer lost). The
+  complete case returns the value, never a flag to check.
 - `OutcomeUnknown` keeps the library's statement that the outcome is unknown:
   neither a success (data may be lost) nor a failure (a retry may write twice).
 - A server error code is `.code` on the exception. The name and description of a code
@@ -430,9 +439,9 @@ existing Rust and flagged where it is.
   hand-off between the two wheels goes through a file.
 - **G4. Selecting what to push.** *Lifted:* `energyml_etp_store::push::chosen`
   matches a uuid or checks that a URI exists in the source, and `only` uses it.
-- **G5. Partial listings.** `Listed` has `ended_by`; the bridge refuses a list
-  that was cut short, which loses the partial list. A typed result that carries
-  both would let a caller choose.
+- **G5. Partial listings.** *Lifted by the bridge:* `Listed` has `ended_by`; a list that was cut
+  short raises `Incomplete`, whose report holds what arrived and the error. A typed result that
+  carries both would let the Rust caller choose too.
 - **G6. JSON for protocol data.** `Dataspace.custom_data`,
   `Resource.custom_data`, `active_status`, `DataArrayMetadata.custom_data` are
   not exposed. Every generated ETP type has the Avro JSON encoding

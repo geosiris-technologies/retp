@@ -146,7 +146,8 @@ with retp.connect(URL, token=TOKEN) as session:
 | Exception | When |
 |---|---|
 | `ValueError` | `depth` is below 1, or `scope` is not one of the five names (refused before sending) |
-| `retp.ServerError` | the store answered `ProtocolException` (for example `9` `EINVALID_URI` for a malformed URI, `11` `ENOT_FOUND` for a context that does not exist), or cut the answer short with an error: the partial list is not returned |
+| `retp.ServerError` | the store answered `ProtocolException` (for example `9` `EINVALID_URI` for a malformed URI, `11` `ENOT_FOUND` for a context that does not exist) |
+| `retp.Incomplete` | the store cut the answer short with an error: what arrived is in `.report["resources"]`, the error in `.report["ended_by"]` |
 
 ```python
 with retp.connect(URL, token=TOKEN) as session:

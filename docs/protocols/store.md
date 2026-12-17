@@ -246,19 +246,19 @@ with retp.connect(URL, token=TOKEN) as session:
 ## A whole dataspace into a directory: `download`
 
 `Session.download(dataspace, directory, ...)` reads the objects of a dataspace into
-**one file per object** (`<type>_<uuid>.<ext>`), by batches (`batch=50`), as the
+**one file per object** (`<type>_<uuid>.<ext>`), by batches (`batch_size=50`), as the
 server sent them (`format="xml"` or `"json"`). It is **resumable**: each file is
 written under a temporary name and renamed once complete, so the files already there
 are its journal, and a call made again goes on where a stopped one stopped, even
 after the process died (`overwrite=True` writes them again). A lost connection opens
 a new session and asks the batch again; a batch that keeps failing is halved; after
-`retries` failures in a row the call raises `retp.ConnectionLost`, or
+`reconnect` new sessions in a row (0: never) the call raises `retp.ConnectionLost`, or
 `retp.LocalError` when a file cannot be written.
 
 It returns `{"listed", "written", "already_there", "failed", "unnamed",
 "listing_cut_short", "setbacks", "complete"}`: `failed` maps a URI to its failure,
-`setbacks` says in words what the run did to go on. **Check `complete`**: a call that
-returns is not necessarily a download in full.
+`setbacks` says in words what the run did to go on. A download that is not complete (a
+failed object, a listing cut short) raises `retp.Incomplete`, with that report in `.report`.
 
 ```python
 with retp.connect(URL, token=TOKEN) as session:

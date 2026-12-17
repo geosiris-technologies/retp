@@ -8,8 +8,8 @@ authors:
 repository-code: "https://github.com/geosiris-technologies/retp"
 url: "https://www.geosiris.com"
 license: Apache-2.0
-# TODO(verify): version and date-released, set at the first release.
-version: "0.1.0"
+version: "0.6.0"
+date-released: "2026-12-17"
 keywords:
   - ETP
   - Energistics

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.1](https://github.com/geosiris-technologies/retp/compare/retp-catalog-v0.5.0...retp-catalog-v0.5.1) - 2026-12-17
+## [0.6.0](https://github.com/geosiris-technologies/retp/compare/retp-catalog-v0.5.0...retp-catalog-v0.6.0) - 2026-12-17
 
 ### Other
 

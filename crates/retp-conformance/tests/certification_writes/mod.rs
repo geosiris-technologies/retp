@@ -75,10 +75,10 @@ pub(super) struct Writes {
 thread_local! {
     static BUTTONS: Cell<Writes> = Cell::new(Writes::default());
     /// `(storeCreated, storeLastWrite)` of the objects put, by URI.
-    static STAMPS: RefCell<BTreeMap<String, (i64, i64)>> = RefCell::new(BTreeMap::new());
+    static STAMPS: RefCell<BTreeMap<String, (i64, i64)>> = const { RefCell::new(BTreeMap::new()) };
     /// `(dataspace, uri, when)` of the objects deleted.
-    static TOMBS: RefCell<Vec<(String, String, i64)>> = RefCell::new(Vec::new());
-    static TICK: Cell<i64> = Cell::new(0);
+    static TOMBS: RefCell<Vec<(String, String, i64)>> = const { RefCell::new(Vec::new()) };
+    static TICK: Cell<i64> = const { Cell::new(0) };
 }
 
 /// Puts the buttons back when the test is done: a test thread may be reused.
@@ -966,7 +966,7 @@ fn challenges_that_differ_from_the_well_known_document_are_a_failure() {
         "{findings:?}"
     );
     // The same challenges, said in another order, are the same information.
-    let two = vec!["Bearer realm=\"a\"".to_string(), "Basic realm=\"b\"".to_string()];
+    let two = ["Bearer realm=\"a\"".to_string(), "Basic realm=\"b\"".to_string()];
     let reversed: Vec<String> = two.iter().rev().cloned().collect();
     let findings = authorizing(
         || {

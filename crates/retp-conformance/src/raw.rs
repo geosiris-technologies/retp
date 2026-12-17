@@ -49,8 +49,8 @@ pub fn checks<T: Transport, C: Clock>(
     checks_noting_session(transport, clock, offer, credentials, &mut None)
 }
 
-/// [`checks`], saying in `session_id` the id the server gave the raw session
-/// - for `certification_reads::session_ids_distinct`, which sets it beside
+/// [`checks`], saying in `session_id` the id the server gave the raw session,
+/// for `certification_reads::session_ids_distinct`, which sets it beside
 /// the id of the session the other checks ran on.
 pub fn checks_noting_session<T: Transport, C: Clock>(
     mut transport: T,

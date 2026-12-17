@@ -202,7 +202,7 @@ impl Handler for ReadStore {
                     let listed: Vec<Resource> = own
                         .iter()
                         .copied()
-                        .filter(|u| keep(*u))
+                        .filter(|u| keep(u))
                         .map(|u| resource(u, knobs))
                         .collect();
                     if listed.is_empty() && knobs.empty_is_an_error {
@@ -232,7 +232,7 @@ impl Handler for ReadStore {
                 let listed: Vec<Resource> = everything
                     .iter()
                     .copied()
-                    .filter(|one| knobs.filter_ignored || keep(*one))
+                    .filter(|one| knobs.filter_ignored || keep(one))
                     .map(|u| resource(u, knobs))
                     .collect();
                 answer(responder, listed);

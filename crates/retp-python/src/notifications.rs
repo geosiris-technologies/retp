@@ -32,6 +32,7 @@ use retp_proto::connection::Event;
 use retp_types::datatypes::Uuid;
 
 use crate::bindings::{PySession, failed};
+use crate::lifecycle::{Attempt, end_once};
 use crate::session::{Failure, Kind, parse_scope};
 
 /// How many arrivals a subscription without a destination keeps for the reader before the
@@ -209,24 +210,29 @@ impl PySubscription {
 
     /// End the subscription (`UnsubscribeNotifications`) and its route. Closing twice does
     /// nothing. A refusal by the server is raised as `ServerError`.
+    ///
+    /// A close that could not be made (`SessionBusy`: another thread is using the session)
+    /// leaves the subscription open, and `closed` says so: call `close()` again. Once the
+    /// request was made the route is gone whatever the server answered (the library's rule),
+    /// so the subscription counts as closed even when the answer is a refusal.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        let Some((uuid, route)) = self.open().take() else {
-            return Ok(());
-        };
-        // Borrowed, and the borrow kept while the GIL is released; the session's own
-        // lock refuses (`SessionBusy`) when another thread is using it.
-        let guard = self.session.borrow(py);
-        let session: &PySession = &guard;
-        let outcome = py.detach(|| session.with_live(|live| live.unsubscribe_from(uuid, route)));
-        match outcome.map_err(failed)? {
-            Err(client) => Err(failed(Failure::from(client))),
-            Ok(Err(refusal)) => Err(failed(Failure {
-                kind: Kind::Server,
-                message: refusal.message,
-                code: Some(refusal.code),
-            })),
-            Ok(Ok(_)) => Ok(()),
-        }
+        end_once(&self.open, |(uuid, route)| {
+            // Borrowed, and the borrow kept while the GIL is released; the session's own
+            // lock refuses (`SessionBusy`) when another thread is using it.
+            let guard = self.session.borrow(py);
+            let session: &PySession = &guard;
+            let outcome = py.detach(|| session.with_live("ending a subscription", |live| live.unsubscribe_from(uuid, route)));
+            match outcome {
+                Err(not_made) => Attempt::NotMade(failed(not_made)),
+                Ok(Err(client)) => Attempt::Made(Err(failed(Failure::from(client)))),
+                Ok(Ok(Err(refusal))) => Attempt::Made(Err(failed(Failure {
+                    kind: Kind::Server,
+                    message: refusal.message,
+                    code: Some(refusal.code),
+                }))),
+                Ok(Ok(Ok(_))) => Attempt::Made(Ok(())),
+            }
+        })
     }
 
     /// The next arrival as a dictionary, waiting at most `timeout` seconds (for ever when
@@ -261,9 +267,15 @@ impl PySubscription {
         slf
     }
 
-    #[pyo3(signature = (*_args))]
-    fn __exit__(&self, py: Python<'_>, _args: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<bool> {
-        self.close(py)?;
+    /// Close; a close that fails while the block is leaving on an exception is not raised
+    /// (it would replace that exception).
+    #[pyo3(signature = (*args))]
+    fn __exit__(&self, py: Python<'_>, args: &Bound<'_, pyo3::types::PyTuple>) -> PyResult<bool> {
+        let in_flight = args.get_item(0).is_ok_and(|kind| !kind.is_none());
+        match self.close(py) {
+            Err(error) if in_flight => drop(error),
+            other => other?,
+        }
         Ok(false)
     }
 
@@ -328,7 +340,7 @@ pub fn subscribe(
 
     let guard = session.borrow(py);
     let owner: &PySession = &guard;
-    let outcome = py.detach(|| owner.with_live(|live| live.subscribe_to(&watch, destination)));
+    let outcome = py.detach(|| owner.with_live("subscribe", |live| live.subscribe_to(&watch, destination)));
     let route = match outcome.map_err(failed)? {
         Err(client) => return Err(failed(Failure::from(client))),
         Ok(Err(refusal)) => {

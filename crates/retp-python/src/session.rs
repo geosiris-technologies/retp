@@ -122,6 +122,47 @@ pub enum Kind {
     Other,
 }
 
+impl Kind {
+    /// The name of the Python exception this kind becomes: the one written in an `errors`
+    /// dictionary (`errors[uri]["kind"]`), so that it reads as the exception the same failure
+    /// raises from a singular call. A table, never `{:?}`: renaming a variant must not rename
+    /// what Python sees. `BadArgument` is Python's own `ValueError`.
+    pub fn exception_name(self) -> &'static str {
+        match self {
+            Kind::BadArgument => "ValueError",
+            Kind::Unsupported => "Unsupported",
+            Kind::SessionRefused => "SessionRefused",
+            Kind::AuthorizationNeeded => "AuthorizationNeeded",
+            Kind::ConnectionLost => "ConnectionLost",
+            Kind::OutcomeUnknown => "OutcomeUnknown",
+            Kind::NotSent => "NotSent",
+            Kind::Busy => "SessionBusy",
+            Kind::Server => "ServerError",
+            Kind::TimedOut => "TimedOut",
+            Kind::AnswerRefused => "AnswerRefused",
+            Kind::Local => "LocalError",
+            Kind::Other => "RetpError",
+        }
+    }
+
+    /// Every kind, for the tests that check a table against it.
+    pub const ALL: [Kind; 13] = [
+        Kind::BadArgument,
+        Kind::Unsupported,
+        Kind::SessionRefused,
+        Kind::AuthorizationNeeded,
+        Kind::ConnectionLost,
+        Kind::OutcomeUnknown,
+        Kind::NotSent,
+        Kind::Busy,
+        Kind::Server,
+        Kind::TimedOut,
+        Kind::AnswerRefused,
+        Kind::Local,
+        Kind::Other,
+    ];
+}
+
 /// A failure, as the bridge reports it: a kind, the library's own words, and
 /// the server's error code when the server gave one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -475,6 +516,19 @@ pub struct Objects {
     pub found: Vec<(String, Fetched)>,
     /// The ones that did not, with why.
     pub failed: Vec<(String, Failure)>,
+}
+
+impl Objects {
+    /// What the reading had to assume, per URI, for the objects that came with something to say
+    /// (an object read without assumption has no entry): what `get_objects` hands back as its
+    /// third element, so that a tolerant reading is never taken for a clean one.
+    pub fn notes(&self) -> Vec<(&str, &[String])> {
+        self.found
+            .iter()
+            .filter(|(_, fetched)| !fetched.notes.is_empty())
+            .map(|(uri, fetched)| (uri.as_str(), fetched.notes.as_slice()))
+            .collect()
+    }
 }
 
 /// An array's metadata (`GetDataArrayMetadata`).

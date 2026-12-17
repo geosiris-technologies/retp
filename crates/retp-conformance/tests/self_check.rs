@@ -253,6 +253,11 @@ impl Handler for Store {
         let Body::Message(message) = &delivery.body else {
             return Err(Declined("no private protocol".into()));
         };
+        // The buttons of `certification_writes`: it answers what it was told to break,
+        // and notes what the store holds, before the arms below take the lock.
+        if certification_writes::serve(self, delivery, message, responder) {
+            return Ok(Handled::Answered);
+        }
         let (created, written) = self.stamps();
         let mut made = self.made.lock().unwrap();
         match message {

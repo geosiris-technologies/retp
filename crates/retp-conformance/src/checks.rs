@@ -1793,6 +1793,9 @@ xmlns:eml=\"http://www.energistics.org/energyml/data/commonv2\" uuid=\"{object_u
         ));
     }
 
+    // What the certification suite checks of Store (4), and this suite did not.
+    crate::certification_writes::run(client, seen, report, &uri, has(3), has(4) && speaks_resqml20);
+
     // The dataspace goes - only when nothing in it is somebody else's. The
     // suite created it, so nothing should be; a store that let another
     // client write there in the meantime keeps the dataspace and its objects.

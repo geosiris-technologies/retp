@@ -50,11 +50,13 @@ the ETP v1.2 specification.
 |---|---|---|---|
 | Core | 0 | [Core](core.md) | `retp.connect`, `Session.close`, `Session.ping`, `Session.reauthorize` |
 | Discovery | 3 | [Discovery](discovery.md) | `Session.resources` |
-| Store | 4 | [Store](store.md) | `get_object`, `get_objects`, `put_objects`, `push_epc`, `delete_objects`, `download_epc` |
+| Store | 4 | [Store](store.md) | `get_object`, `get_objects`, `put_objects`, `push_epc`, `delete_objects`, `download_epc`, `download` |
+| ChannelStreaming | 1 | [ChannelStreaming](channel-streaming.md) | `start_streaming` |
 | StoreNotification | 5 | [StoreNotification](store-notification.md) | `Session.subscribe` |
-| DataArray (read) | 9 | [DataArray](data-array.md) | `array_metadata`, `read_array` |
+| DataArray | 9 | [DataArray](data-array.md) | `array_metadata`, `read_array`, `put_arrays`, `declare_array`, `put_subarray` |
+| GrowingObjectNotification | 7 | [GrowingObjectNotification](growing-object-notification.md) | `subscribe_parts` |
 | Transaction | 18 | [Transaction](transaction.md) | `start_transaction`, `commit_transaction`, `rollback_transaction` |
-| ChannelSubscribe (metadata and ranges) | 21 | [ChannelSubscribe](channel-subscribe.md) | `channel_metadata`, `get_ranges` |
+| ChannelSubscribe | 21 | [ChannelSubscribe](channel-subscribe.md) | `channel_metadata`, `get_ranges`, `subscribe_channels` |
 | Dataspace | 24 | [Dataspace](dataspace.md) | `dataspaces`, `put_dataspaces`, `delete_dataspaces` |
 | SupportedTypes | 25 | [SupportedTypes](supported-types.md) | `supported_types` |
 
@@ -66,15 +68,12 @@ library first (the bridge carries no functionality that Rust lacks: see
 
 | Protocol | Id | What is missing |
 |---|---|---|
-| ChannelStreaming | 1 | all of it |
 | ChannelDataFrame | 2 | all of it |
-| GrowingObject | 6 | all of it |
-| GrowingObjectNotification | 7 | all of it |
-| DataArray, writing | 9 | `PutDataArrays`, `PutDataSubarrays`, `PutUninitializedDataArrays` have no call of their own (`push_epc` does send the arrays of an EPC package, planned by the Rust library) |
+| GrowingObject | 6 | all of it (another branch bridges it now) |
 | DiscoveryQuery | 13 | all of it (`FindResources`) |
 | StoreQuery | 14 | all of it (`FindDataObjects`) |
 | GrowingObjectQuery | 16 | all of it |
-| ChannelSubscribe, subscribing | 21 | `SubscribeChannels` and the messages that follow it (`ChannelData`, `ChannelsTruncated`, `RangeReplaced`, `UnsubscribeChannels`, `SubscriptionsStopped`), `CancelGetRanges`, `GetChangeAnnotations` |
+| ChannelSubscribe | 21 | `CancelGetRanges`, `GetChangeAnnotations` |
 | ChannelDataLoad | 22 | all of it |
 | Discovery | 3 | `GetDeletedResources` |
 

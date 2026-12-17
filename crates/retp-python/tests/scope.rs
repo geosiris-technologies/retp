@@ -40,6 +40,7 @@ fn the_bridge_depends_only_on_the_client_and_what_it_reads_objects_with() {
         "retp-proto",
         "retp-types",
         "retp-avro",
+        "retp-catalog",
         "energyml-etp-store",
         "energyml-core",
         "energyml-schemas",

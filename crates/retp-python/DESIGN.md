@@ -326,6 +326,9 @@ TODO(verify): that this works on Linux, macOS and Windows.
 - `tests/lifecycle.rs`: the lock of a session (busy, poisoned), ending a
   subscription once and only when the ending was attempted, what `__exit__` raises,
   the refusal on a session that is not live.
+- `scripts/wheel-smoke.py` (repository root): beside the connection checks, it reads
+  `python/retp/*.pyi` and compares them with the installed module (names both ways,
+  keywords, keyword-only), after showing the checker fail on stubs made wrong.
 - `tests/scope.rs`: the dependency allow-list.
 - `tests/live.rs`: three read-only checks against a real server, behind the
   `live-server` feature and `#[ignore]`.
@@ -398,6 +401,10 @@ existing Rust and flagged where it is.
   `pack::save(packed, path)` in `energyml-etp-store` would give
   `download_epc(path=...)` without a second writer in the bridge; until then the
   bridge returns what `pack` returns.
+
+Typing: the stubs are written by hand (`python/retp/*.pyi`, `py.typed`), not generated,
+while pyo3's generation of stubs stays experimental (TODO(verify): the state of
+`experimental-inspect` in pyo3 0.29); the smoke script is what keeps them true.
 
 Not gaps, but worth recording: the REST transport is bound (`rest=True`,
 `Remote::Rest`), and what REST has no counterpart for is refused by the Rust

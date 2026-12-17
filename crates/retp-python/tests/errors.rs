@@ -170,3 +170,20 @@ fn reading_notes_are_given_for_the_objects_that_have_some_and_only_those() {
     assert_eq!(notes[0].0, "eml:///a");
     assert_eq!(notes[0].1.len(), 2);
 }
+
+#[test]
+fn every_kind_name_written_in_an_errors_dictionary_is_an_exception_the_stub_declares() {
+    // Two sources for the same fact: the table of `Kind::exception_name`, and the hand-written
+    // stub the editors read (`wheel-smoke.py` then checks the stub against the compiled module).
+    let stub = include_str!("../python/retp/_core.pyi");
+    for kind in Kind::ALL {
+        let name = kind.exception_name();
+        if name == "ValueError" {
+            continue; // Python's own
+        }
+        assert!(
+            stub.contains(&format!("class {name}(")),
+            "{kind:?} is written as `{name}`, which `_core.pyi` does not declare"
+        );
+    }
+}

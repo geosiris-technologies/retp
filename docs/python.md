@@ -115,6 +115,18 @@ request goes on its own. What only an ETP session has is refused by name:
 `subscribe` (`Unsupported`), and what the REST API has no counterpart for, as
 the Rust REST client refuses it.
 
+### Types
+
+The package ships type stubs (`.pyi`, written by hand) and `py.typed`, so an editor
+completes the methods of `Session` and their keywords, and `mypy` or `pyright` check
+a call. The dictionaries that cross are described as `TypedDict`s in
+`retp/_core.pyi`. Two conventions no annotation can carry: timestamps
+(`store_last_write`, `store_created`, `last_changed`) are integers in the unit the
+server sent them in, microseconds since the epoch, with no time zone invented and no
+`datetime` made; and `errors[...]["kind"]` is an exception class name. The release
+check compares the stubs with the compiled module, name by name and keyword by
+keyword, so that they cannot drift unnoticed.
+
 ## Dataspaces and resources
 
 ```python

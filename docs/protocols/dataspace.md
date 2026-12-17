@@ -99,8 +99,10 @@ with retp.connect(URL, token=TOKEN) as session:
     spaces = session.dataspaces()                       # GetDataspaces
     for space in spaces:
         print(space["path"] or "(default)", space["uri"], space["custom_data"])
-    paths = [space["path"] for space in spaces]
-    assert FIRST in paths and SECOND in paths
+    # A store may add a suffix to the path (open-etp-server lists "name/default"):
+    # the URIs that put_dataspaces returned are what to look for.
+    uris = [space["uri"] for space in spaces]
+    assert all(uri in uris for uri in created)
 ```
 
 ## `DeleteDataspaces`: `delete_dataspaces`
@@ -119,8 +121,8 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
     print("refused:", errors)
     assert not errors
 
-    paths = [space["path"] for space in session.dataspaces()]
-    assert FIRST not in paths and SECOND not in paths
+    uris = [space["uri"] for space in session.dataspaces()]
+    assert not any(uri in uris for uri in created)
 ```
 
 ### Errors

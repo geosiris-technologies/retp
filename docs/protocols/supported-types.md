@@ -63,7 +63,6 @@ TOKEN = os.environ.get("RETP_DOC_TOKEN")
 SPACE = "docs-supported-types"
 TYPE = "resqml20.obj_GeneticBoundaryFeature"
 UUIDS = ["00000000-0000-4000-8000-0000000000d3", "00000000-0000-4000-8000-0000000000d4"]
-URIS = [retp.uri(SPACE, TYPE, uuid) for uuid in UUIDS]
 
 
 def feature(uuid, title):
@@ -81,6 +80,16 @@ def feature(uuid, title):
         },
         "GeneticBoundaryKind": "horizon",
     }
+
+
+def uri_of(session, uuid):
+    """The URI the store lists for an object. A store may name the type
+    differently from the one you wrote (open-etp-server drops `obj_`), so ask it
+    rather than build the URI yourself."""
+    for resource in session.resources(SPACE)["resources"]:
+        if uuid in resource["uri"]:
+            return resource["uri"]
+    raise LookupError(uuid)
 
 
 with retp.connect(URL, token=TOKEN, writing=True) as session:
@@ -102,8 +111,10 @@ with retp.connect(URL, token=TOKEN) as session:
     else:
         for kind in kinds:
             print(kind["data_object_type"], kind["object_count"], kind["relationship_kind"])
-        held = {kind["data_object_type"]: kind["object_count"] for kind in kinds}
-        assert held.get(TYPE) == 2, held
+        # The store may list more than you wrote (open-etp-server adds objects of its
+        # own) and may drop `obj_` from the type: look for the type you wrote.
+        held = {kind["data_object_type"].replace(".obj_", "."): kind["object_count"] for kind in kinds}
+        assert held.get(TYPE.replace(".obj_", ".")) == 2, held
 ```
 
 With `empty=True` the types that the store supports and the dataspace holds none of
@@ -137,7 +148,7 @@ with retp.connect(URL, token=TOKEN) as session:
 ```python
 with retp.connect(URL, token=TOKEN, writing=True) as session:
     transaction = session.start_transaction([SPACE])
-    session.delete_objects(URIS)
+    session.delete_objects([uri_of(session, uuid) for uuid in UUIDS])
     session.commit_transaction(transaction)
     deleted, errors = session.delete_dataspaces([SPACE])
     print(deleted, errors)

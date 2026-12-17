@@ -54,7 +54,6 @@ TOKEN = os.environ.get("RETP_DOC_TOKEN")
 SPACE = "docs-transaction"
 TYPE = "resqml20.obj_GeneticBoundaryFeature"
 UUID = "00000000-0000-4000-8000-0000000000b1"
-URI = retp.uri(SPACE, TYPE, UUID)
 
 
 def feature(uuid, title):
@@ -74,12 +73,23 @@ def feature(uuid, title):
     }
 
 
+def uri_of(session, uuid):
+    """The URI the store lists for an object. A store may name the type
+    differently from the one you wrote (open-etp-server drops `obj_`), so ask it
+    rather than build the URI yourself."""
+    for resource in session.resources(SPACE)["resources"]:
+        if uuid in resource["uri"]:
+            return resource["uri"]
+    raise LookupError(uuid)
+
+
 with retp.connect(URL, token=TOKEN, writing=True) as session:
     session.put_dataspaces([SPACE])
     # put_objects runs its own transaction. Do it before holding one by hand:
     # a store may refuse to open a second while the first is open.
     report = session.put_objects(SPACE, [feature(UUID, "to delete")])
     assert report["complete"]
+    URI = uri_of(session, UUID)       # the URI the store lists, used below
 ```
 
 ### Commit
@@ -94,7 +104,7 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
         session.rollback_transaction(transaction)        # nothing of it is kept
         raise
     session.commit_transaction(transaction)             # now the delete is real
-    assert URI in deleted
+    assert not errors, errors
 
     objects, errors, notes = session.get_objects([URI])
     assert URI in errors                                # it is gone

@@ -57,6 +57,7 @@ errors: {path: {"kind", "code", "message"}}
 the array's logical type (`float64`, `int32`, `uint8`...); `dimensions` is its shape.
 
 ```python
+# doc-example: skip (a fragment: it uses the names of the example further down)
 values, dimensions = session.read_array(uri, path)
 points = values.reshape(dimensions)                 # now [rows, 3]
 ```
@@ -65,6 +66,7 @@ With `start` and `count` (both, one entry per dimension) it sends `GetDataSubarr
 and returns just that block, flat too, and the block's own dimensions:
 
 ```python
+# doc-example: skip (a fragment: it uses the names of the example further down)
 block, dims = session.read_array(uri, path, start=[0, 0], count=[10, 3])
 ```
 

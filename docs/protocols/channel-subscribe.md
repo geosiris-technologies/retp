@@ -59,6 +59,7 @@ The customer asks for the values of channels over an **index interval**. Each ra
 is a `ChannelRangeInfo`:
 
 ```python
+# doc-example: skip (a fragment: it needs a channel id from a metadata record)
 range_ = {
     "channelIds": [channel_id],                     # from the metadata record's "id"
     "interval": {

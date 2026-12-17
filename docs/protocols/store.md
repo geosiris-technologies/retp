@@ -39,7 +39,6 @@ TOKEN = os.environ.get("RETP_DOC_TOKEN")
 SPACE = "docs-store"
 TYPE = "resqml20.obj_GeneticBoundaryFeature"
 UUID = "00000000-0000-4000-8000-0000000000e1"
-URI = retp.uri(SPACE, TYPE, UUID)
 MISSING = retp.uri(SPACE, TYPE, "00000000-0000-4000-8000-0000000000e2")
 
 
@@ -58,6 +57,16 @@ def feature(uuid, title):
         },
         "GeneticBoundaryKind": "horizon",
     }
+
+
+def uri_of(session, uuid):
+    """The URI the store lists for an object. A store may name the type
+    differently from the one you wrote (open-etp-server drops `obj_`), so ask it
+    rather than build the URI yourself."""
+    for resource in session.resources(SPACE)["resources"]:
+        if uuid in resource["uri"]:
+            return resource["uri"]
+    raise LookupError(uuid)
 
 
 with retp.connect(URL, token=TOKEN, writing=True) as session:
@@ -100,6 +109,7 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
     report = session.put_objects(SPACE, [feature(UUID, "first version")])
     print(report["sent"], "island(s) committed")
     assert report["complete"]
+    URI = uri_of(session, UUID)       # the URI the store lists, used below
 ```
 
 A session opened without `writing=True` refuses, by name and before sending anything:
@@ -190,7 +200,7 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
     deleted, errors = session.delete_objects([URI])
     session.commit_transaction(transaction)
     print(deleted, errors)
-    assert URI in deleted
+    assert not errors, errors
 
     objects, errors, notes = session.get_objects([URI])
     assert URI in errors            # it is gone

@@ -90,7 +90,6 @@ SPACE = "docs-notification"
 SPACE_URI = f"eml:///dataspace('{SPACE}')"
 TYPE = "resqml20.obj_GeneticBoundaryFeature"
 UUID = "00000000-0000-4000-8000-0000000000f1"
-URI = retp.uri(SPACE, TYPE, UUID)
 
 
 def feature(uuid, title):
@@ -108,6 +107,16 @@ def feature(uuid, title):
         },
         "GeneticBoundaryKind": "horizon",
     }
+
+
+def uri_of(session, uuid):
+    """The URI the store lists for an object. A store may name the type
+    differently from the one you wrote (open-etp-server drops `obj_`), so ask it
+    rather than build the URI yourself."""
+    for resource in session.resources(SPACE)["resources"]:
+        if uuid in resource["uri"]:
+            return resource["uri"]
+    raise LookupError(uuid)
 
 
 with retp.connect(URL, token=TOKEN, writing=True) as writer:
@@ -153,7 +162,7 @@ with retp.connect(URL, token=TOKEN) as watcher, \
     else:
         with changes:
             transaction = writer.start_transaction([SPACE])
-            writer.delete_objects([URI])
+            writer.delete_objects([uri_of(writer, UUID)])
             writer.commit_transaction(transaction)
             seen = []
             while True:

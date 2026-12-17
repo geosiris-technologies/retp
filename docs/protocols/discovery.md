@@ -55,6 +55,16 @@ def feature(uuid, title):
     }
 
 
+def uri_of(session, uuid):
+    """The URI the store lists for an object. A store may name the type
+    differently from the one you wrote (open-etp-server drops `obj_`), so ask it
+    rather than build the URI yourself."""
+    for resource in session.resources(SPACE)["resources"]:
+        if uuid in resource["uri"]:
+            return resource["uri"]
+    raise LookupError(uuid)
+
+
 with retp.connect(URL, token=TOKEN, writing=True) as session:
     session.put_dataspaces([SPACE])
     report = session.put_objects(SPACE, [feature(FIRST, "first"), feature(SECOND, "second")])
@@ -95,8 +105,10 @@ with retp.connect(URL, token=TOKEN) as session:
     for resource in listed["resources"]:
         print(resource["uri"], resource["name"])
     uris = [resource["uri"] for resource in listed["resources"]]
-    assert retp.uri(SPACE, TYPE, FIRST) in uris
-    assert retp.uri(SPACE, TYPE, SECOND) in uris
+    # The store may list more than you wrote (open-etp-server adds objects of its own)
+    # and may name the type differently: look for the uuids you wrote.
+    assert any(FIRST in uri for uri in uris)
+    assert any(SECOND in uri for uri in uris)
 ```
 
 Narrowing by type, counting and asking for the edges (two objects that do not
@@ -124,7 +136,7 @@ it references.
 
 ```python
 with retp.connect(URL, token=TOKEN) as session:
-    uri = retp.uri(SPACE, TYPE, FIRST)
+    uri = uri_of(session, FIRST)
     around = session.resources(uri, scope="targetsOrSelf", depth=2)
     assert uri in [resource["uri"] for resource in around["resources"]]
 ```
@@ -157,7 +169,7 @@ yet; see the list on the [index](README.md).
 ```python
 with retp.connect(URL, token=TOKEN, writing=True) as session:
     transaction = session.start_transaction([SPACE])
-    session.delete_objects([retp.uri(SPACE, TYPE, FIRST), retp.uri(SPACE, TYPE, SECOND)])
+    session.delete_objects([uri_of(session, FIRST), uri_of(session, SECOND)])
     session.commit_transaction(transaction)
     deleted, errors = session.delete_dataspaces([SPACE])
     print(deleted, errors)

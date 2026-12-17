@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - *(client)* live channel subscriptions: `LiveSession::subscribe_channels_to`, `unsubscribe_channels_from`, `start_streaming_to` and `stop_streaming_from` route ChannelSubscribe (21) and ChannelStreaming (1) to a destination, the route set before the request leaves
+- *(client)* live subscriptions to the parts of growing data objects (protocol 7): `LiveSession::subscribe_parts_to` and `unsubscribe_parts_from`, routed by the subscription's uuid with the new `Filter::PartSubscription`; the JSON of a protocol 7 arrival names its subscription
 
 ## [0.4.0](https://github.com/geosiris-technologies/retp/compare/retp-client-v0.3.0...retp-client-v0.4.0) - 2026-11-19
 

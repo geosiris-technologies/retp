@@ -24,8 +24,9 @@ use tokio::time::Instant;
 
 use super::destination::Destination;
 use super::ws::Ws;
-use super::{Filter, NOTIFICATION_PROTOCOL, RouteId};
+use super::{Filter, NOTIFICATION_PROTOCOL, PART_NOTIFICATION_PROTOCOL, RouteId};
 use crate::native::CertificateCheck;
+use crate::growing::notification::PartNotification;
 use crate::notifications::Notification;
 use crate::{AsyncClient, Clock, Sink, SystemClock, TransportError};
 
@@ -194,17 +195,32 @@ impl Collector {
             return;
         }
         let protocols: BTreeSet<i32> = routes.iter().filter_map(|r| r.filter.protocol()).collect();
-        let by_subscription = routes.iter().any(|r| matches!(r.filter, Filter::Subscription(_)));
+        let by_subscription = routes
+            .iter()
+            .any(|r| matches!(r.filter, Filter::Subscription(_) | Filter::PartSubscription(_)));
         for protocol in protocols {
             for event in self.client.events(protocol) {
-                let subscription = (by_subscription && protocol == NOTIFICATION_PROTOCOL)
-                    .then(|| Notification::of(event.clone()).subscription())
-                    .flatten();
+                // The uuid a notification of protocol 5 or a part notification of protocol 7
+                // repeats for its subscription; the other protocols have none.
+                let subscription = if by_subscription {
+                    match protocol {
+                        NOTIFICATION_PROTOCOL => Notification::of(event.clone()).subscription(),
+                        PART_NOTIFICATION_PROTOCOL => PartNotification::of(event.clone()).subscription(),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 let targets = routes
                     .iter()
                     .filter(|r| match &r.filter {
                         Filter::Protocol(p) => *p == protocol,
-                        Filter::Subscription(wanted) => Some(*wanted) == subscription,
+                        Filter::Subscription(wanted) => {
+                            protocol == NOTIFICATION_PROTOCOL && Some(*wanted) == subscription
+                        }
+                        Filter::PartSubscription(wanted) => {
+                            protocol == PART_NOTIFICATION_PROTOCOL && Some(*wanted) == subscription
+                        }
                         Filter::Session => false,
                     })
                     .map(|r| (r.id, r.to.clone()))

@@ -1,11 +1,12 @@
-//! Channels (ChannelSubscribe 21, ChannelStreaming 1) on a live session, against a local
-//! WebSocket server.
+//! Channels (ChannelSubscribe 21, ChannelStreaming 1) and the parts of growing data objects
+//! (GrowingObjectNotification 7) on a live session, against a local WebSocket server.
 //!
 //! The server is a real WebSocket on `127.0.0.1` with a server `Connection` behind it: a
 //! Dataspace (24) store, a ChannelSubscribe (21) store that confirms the channels it is asked
 //! (refusing the ids from [`REFUSED_FROM`] up) and then, **without being asked**, sends their
 //! values; a ChannelStreaming (1) producer that streams one value when told to start and notes
-//! that it was told to stop. The point is that what arrives unasked reaches the destination of a
+//! that it was told to stop; a GrowingObjectNotification (7) store that confirms the
+//! subscriptions to parts and then sends a `PartsChanged` for each. The point is that what arrives unasked reaches the destination of a
 //! route with nothing calling the session, and that the route goes with the call that ends it.
 //!
 //! Every test runs under a deadline, so a hang fails instead of blocking CI.
@@ -22,19 +23,25 @@ use std::time::{Duration, Instant};
 use live_server::{ARRIVAL, DATASPACE, within};
 use retp_avro::Role;
 use retp_client::channels::ChannelEvent;
-use retp_client::live::{LiveSession, LiveSettings, Queue};
+use retp_client::growing::notification::{PartNotification, PartSubscription};
+use retp_client::live::{LiveSession, LiveSettings, Queue, as_json};
 use retp_client::native::{Connect, Endpoint};
+use retp_client::notifications::uuid_text;
 use retp_client::{Clock, SystemClock, asynchronous, reading_client};
 use retp_proto::connection::{Connection, Declined, Event, Handled, Handler, Responder};
 use retp_proto::negotiate::{Offer, ProtocolOffer};
 use retp_proto::probe;
 use retp_proto::wire::{Body, Delivery, EtpError, Outgoing};
 use retp_types::datatypes::channel_data::{ChannelSubscribeInfo, DataItem};
+use retp_types::datatypes::object::{ObjectChangeKind, ObjectPart};
 use retp_types::datatypes::{DataValue, DataValueItem, IndexValue, IndexValueItem, SupportedDataObject, Uuid};
 use retp_types::dispatch::Message;
 use retp_types::protocol::channel_subscribe::SubscribeChannelsResponse;
 use retp_types::protocol::channel_subscribe::SubscriptionsStopped;
 use retp_types::protocol::dataspace::GetDataspacesResponse;
+use retp_types::protocol::growing_object_notification::{
+    PartSubscriptionEnded, PartsChanged, SubscribePartNotificationsResponse,
+};
 use tungstenite::Message as Frame;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::http::HeaderValue;
@@ -43,6 +50,9 @@ use tungstenite::http::HeaderValue;
 const SEND_AFTER: Duration = Duration::from_millis(200);
 /// The channel ids from here up are refused by the store.
 const REFUSED_FROM: i64 = 100;
+/// The growing data object the tests watch, and the one the store refuses to be watched.
+const GROWN: &str = "eml:///witsml21.Trajectory(6a000000-0000-4000-8000-000000000001)";
+const REFUSED_OBJECT: &str = "eml:///witsml21.Trajectory(6a000000-0000-4000-8000-0000000000ff)";
 
 // ---- the local server ----------------------------------------------------
 
@@ -55,6 +65,9 @@ struct State {
     streaming: bool,
     /// How many `StopStreaming` the producer received.
     stops: usize,
+    /// The part subscriptions (request uuids) the store holds. A refused one is kept all the
+    /// same: this store is faulty on purpose, so that a route left behind would show.
+    parts: Vec<(Uuid, String)>,
 }
 
 type Shared = Arc<Mutex<State>>;
@@ -178,6 +191,67 @@ impl Handler for Producer {
     }
 }
 
+/// The GrowingObjectNotification (7) store: it confirms a subscription to parts (refusing
+/// [`REFUSED_OBJECT`] by key), keeps its uuid, ends one on request.
+struct PartStore {
+    state: Shared,
+}
+
+impl Handler for PartStore {
+    fn offer(&self) -> ProtocolOffer {
+        ProtocolOffer::v12(7, Role::Store)
+    }
+
+    fn handle(&mut self, delivery: &Delivery, responder: &mut Responder<'_>) -> Result<Handled, Declined> {
+        let Body::Message(message) = &delivery.body else {
+            return Err(Declined("no private protocol".into()));
+        };
+        match message {
+            Message::SubscribePartNotifications(request) => {
+                let mut reply = responder
+                    .wire()
+                    .begin_response(delivery)
+                    .for_keys(request.request.keys().cloned());
+                let mut success = std::collections::BTreeMap::new();
+                for (key, info) in &request.request {
+                    // Faulty on purpose: the uuid is kept (and notified for) even when refused.
+                    locked(&self.state)
+                        .parts
+                        .push((info.request_uuid, info.context.uri.clone()));
+                    if info.context.uri == REFUSED_OBJECT {
+                        let incident = EtpError::ENOT_FOUND.with_detail(info.context.uri.clone());
+                        reply.failed(key.clone(), &incident).map_err(|e| Declined(format!("{e:?}")))?;
+                    } else {
+                        reply.answered(key.clone()).map_err(|e| Declined(format!("{e:?}")))?;
+                        success.insert(key.clone(), String::new());
+                    }
+                }
+                let out = responder
+                    .wire()
+                    .last(&mut reply, &SubscribePartNotificationsResponse { success })
+                    .map_err(|e| Declined(format!("{e:?}")))?;
+                responder.send_all(out);
+            }
+            Message::UnsubscribePartNotification(request) => {
+                locked(&self.state)
+                    .parts
+                    .retain(|(uuid, _)| *uuid != request.request_uuid);
+                let ended = PartSubscriptionEnded {
+                    reason: "unsubscribed".into(),
+                    request_uuid: request.request_uuid,
+                };
+                let out = responder
+                    .wire()
+                    .respond(delivery, &ended)
+                    .map_err(|e| Declined(format!("{e:?}")))?;
+                responder.send(out);
+            }
+            _ => return Err(Declined("only (Un)SubscribePartNotification(s) here".into())),
+        }
+        Ok(Handled::Answered)
+    }
+}
+
 fn server_connection(state: Shared) -> Connection {
     let mut offer = Offer::new("a live test store", "0.1", Uuid([2; 16]));
     offer.data_objects = vec![SupportedDataObject {
@@ -187,7 +261,8 @@ fn server_connection(state: Shared) -> Connection {
     let handlers: Vec<Box<dyn Handler>> = vec![
         Box::new(Dataspaces),
         Box::new(ChannelStore { state: state.clone() }),
-        Box::new(Producer { state }),
+        Box::new(Producer { state: state.clone() }),
+        Box::new(PartStore { state }),
     ];
     Connection::server(offer, handlers, None, Uuid([0xAB; 16]), SystemClock.now())
         .expect("the test server's offer is valid")
@@ -242,6 +317,7 @@ fn serve(stream: TcpStream, state: Shared, send_after: Duration) {
     let mut connection = server_connection(state.clone());
     let (mut values_due, mut values_sent): (Option<Instant>, bool) = (None, false);
     let (mut stream_due, mut stream_sent): (Option<Instant>, bool) = (None, false);
+    let (mut parts_due, mut parts_sent): (Option<Instant>, bool) = (None, false);
     loop {
         match socket.read() {
             Ok(Frame::Binary(bytes)) => {
@@ -265,10 +341,38 @@ fn serve(stream: TcpStream, state: Shared, send_after: Duration) {
             }
             Err(_) => break,
         }
-        let (held, streaming) = {
+        let (held, streaming, watched) = {
             let state = locked(&state);
-            (state.channels.clone(), state.streaming)
+            (state.channels.clone(), state.streaming, state.parts.clone())
         };
+        if !watched.is_empty() && parts_due.is_none() && !parts_sent {
+            parts_due = Some(Instant::now() + send_after);
+        }
+        if parts_due.is_some_and(|at| Instant::now() >= at) {
+            parts_due = None;
+            parts_sent = true;
+            for (uuid, uri) in watched {
+                let changed = PartsChanged {
+                    uri,
+                    request_uuid: uuid,
+                    change_kind: ObjectChangeKind::Insert,
+                    change_time: 1,
+                    format: "xml".into(),
+                    parts: vec![ObjectPart {
+                        uid: format!("part-of-{}", uuid_text(&uuid)),
+                        data: Vec::new(),
+                    }],
+                };
+                match connection.wire().notify(&changed) {
+                    Ok(out) => {
+                        if !send(&mut socket, vec![out]) {
+                            return;
+                        }
+                    }
+                    Err(_) => return,
+                }
+            }
+        }
         if !held.is_empty() && values_due.is_none() && !values_sent {
             values_due = Some(Instant::now() + send_after);
         }
@@ -526,6 +630,142 @@ fn a_request_still_gets_its_answer_while_a_stream_is_routed() {
         arrivals.recv_timeout(ARRIVAL).expect("the streamed value arrives");
         assert_eq!(dataspaces(&session).len(), 1, "answered after the value");
         session.stop_streaming_from(route).expect("StopStreaming is sent");
+        session.close("done").expect("the session closes");
+    });
+}
+
+// ---- parts: GrowingObjectNotification (7) ---------------------------------------
+
+/// What `PartsChanged` of `event` says: its subscription and uri, or a panic naming what came.
+fn parts_changed(event: Event) -> (Uuid, String) {
+    match PartNotification::of(event) {
+        PartNotification::PartsChanged {
+            subscription, uri, ..
+        } => (subscription, uri),
+        other => panic!("a PartsChanged was expected: {other:?}"),
+    }
+}
+
+/// The point of the feature for parts: the store notifies on its own, nothing is called on the
+/// session, and each notification reaches **the destination of its own subscription**, by the
+/// request uuid, and no other.
+#[test]
+fn part_notifications_the_store_sends_unasked_reach_the_destination_of_their_subscription() {
+    within(|| {
+        // Both subscriptions are made well before the store sends.
+        let server = start_server(Duration::from_millis(600));
+        let session = open(&server);
+        let (first, first_arrivals) = Queue::bounded(16);
+        let (second, second_arrivals) = Queue::bounded(16);
+        let (uuid_a, uuid_b) = (Uuid([0xA1; 16]), Uuid([0xB2; 16]));
+        session
+            .subscribe_parts_to(&PartSubscription::of(GROWN, uuid_a), Arc::new(first))
+            .expect("the session answers")
+            .expect("the store accepts the first subscription");
+        session
+            .subscribe_parts_to(&PartSubscription::of(GROWN, uuid_b), Arc::new(second))
+            .expect("the session answers")
+            .expect("the store accepts the second subscription");
+        // From here the test calls nothing on the session.
+        let a = first_arrivals
+            .recv_timeout(ARRIVAL)
+            .expect("the first notification arrives without anything polling");
+        let b = second_arrivals
+            .recv_timeout(ARRIVAL)
+            .expect("the second notification arrives");
+        assert_eq!(protocol_of(&a), 7);
+        // The JSON line says which subscription it was for, as for protocol 5.
+        assert_eq!(as_json(&a)["subscription"], uuid_text(&uuid_a));
+        assert_eq!(parts_changed(a), (uuid_a, GROWN.to_string()));
+        assert_eq!(parts_changed(b), (uuid_b, GROWN.to_string()));
+        // Each queue heard its own subscription only: nothing else is waiting in either.
+        assert!(
+            matches!(first_arrivals.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "the first destination heard another subscription's notification"
+        );
+        assert!(
+            matches!(second_arrivals.try_recv(), Err(mpsc::TryRecvError::Empty)),
+            "the second destination heard another subscription's notification"
+        );
+        assert_eq!(session.dropped(), 0);
+        session.close("done").expect("the session closes");
+    });
+}
+
+/// A refusal leaves no route: the store notifies for the refused uuid all the same (this store
+/// is faulty on purpose), and nothing reaches the destination, nothing is counted dropped.
+#[test]
+fn a_refused_part_subscription_leaves_no_route() {
+    within(|| {
+        let server = start_server(SEND_AFTER);
+        let session = open(&server);
+        let (queue, arrivals) = Queue::bounded(16);
+        let refused = session
+            .subscribe_parts_to(&PartSubscription::of(REFUSED_OBJECT, Uuid([0xC3; 16])), Arc::new(queue))
+            .expect("the session answers");
+        let _refusal = refused.expect_err("the store refuses this object");
+        // The queue was dropped with the route.
+        match arrivals.recv_timeout(ARRIVAL) {
+            Err(RecvTimeoutError::Disconnected) => {}
+            other => panic!("the queue should be disconnected and empty: {other:?}"),
+        }
+        // Let the faulty notification come (200 ms) and be seen by nobody.
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(session.dropped(), 0, "an unrouted arrival is not a dropped one");
+        // A good subscription is still accepted afterwards.
+        let (queue, _arrivals) = Queue::bounded(16);
+        session
+            .subscribe_parts_to(&PartSubscription::of(GROWN, Uuid([0xC4; 16])), Arc::new(queue))
+            .expect("the session answers")
+            .expect("the store accepts this one");
+        session.close("done").expect("the session closes");
+    });
+}
+
+/// `unsubscribe_parts_from` ends the subscription at the store and removes the route: the queue
+/// is disconnected, nothing arrives, and the session goes on.
+#[test]
+fn unsubscribe_parts_from_ends_the_subscription_and_its_route() {
+    within(|| {
+        // The notification would come after a second: the subscription ends first.
+        let server = start_server(Duration::from_millis(1000));
+        let session = open(&server);
+        let (queue, arrivals) = Queue::bounded(16);
+        let uuid = Uuid([0xD5; 16]);
+        let route = session
+            .subscribe_parts_to(&PartSubscription::of(GROWN, uuid), Arc::new(queue))
+            .expect("the session answers")
+            .expect("the store accepts the subscription");
+        let reason = session
+            .unsubscribe_parts_from(uuid, route)
+            .expect("the session answers")
+            .expect("the store ends the subscription");
+        assert_eq!(reason, "unsubscribed");
+        match arrivals.recv_timeout(ARRIVAL) {
+            Err(RecvTimeoutError::Disconnected) => {}
+            other => panic!("the queue should be disconnected and empty: {other:?}"),
+        }
+        assert_eq!(session.dropped(), 0);
+        assert_eq!(dataspaces(&session), vec![DATASPACE.to_string()], "the session goes on");
+        session.close("done").expect("the session closes");
+    });
+}
+
+/// A request is answered while a subscription to parts is routed, before and after the
+/// notification: the session is not held by what waits for it.
+#[test]
+fn a_request_still_gets_its_answer_while_parts_are_routed() {
+    within(|| {
+        let server = start_server(SEND_AFTER);
+        let session = open(&server);
+        let (queue, arrivals) = Queue::bounded(16);
+        session
+            .subscribe_parts_to(&PartSubscription::of(GROWN, Uuid([0xE6; 16])), Arc::new(queue))
+            .expect("the session answers")
+            .expect("the store accepts the subscription");
+        assert_eq!(dataspaces(&session).len(), 1, "answered before the notification");
+        arrivals.recv_timeout(ARRIVAL).expect("the notification arrives");
+        assert_eq!(dataspaces(&session).len(), 1, "answered after the notification");
         session.close("done").expect("the session closes");
     });
 }

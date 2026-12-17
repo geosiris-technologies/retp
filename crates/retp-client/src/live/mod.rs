@@ -40,7 +40,10 @@
 //! Channels (protocols 21 and 1) are routed the same way, and have their calls that subscribe
 //! **and** route, in the order that loses nothing: [`LiveSession::subscribe_channels_to`] and
 //! [`LiveSession::start_streaming_to`]. The session stays free for other requests while they
-//! wait: nothing holds it, unlike `channel_events`, which reads on the client it is given.
+//! wait: nothing holds it, unlike `channel_events`, which reads on the client it is given. The
+//! parts of a growing data object (protocol 7) are routed by the subscription's uuid
+//! ([`Filter::PartSubscription`]), with [`LiveSession::subscribe_parts_to`]: the live route of
+//! what `PartWatcher` waits for on the client it holds.
 //!
 //! What no route selects stays where [`AsyncClient`]
 //! keeps it. Note that an arrival taken from a protocol that is routed, but
@@ -64,6 +67,7 @@
 
 mod blocking;
 mod channels;
+mod parts;
 mod task;
 mod watch;
 mod ws;
@@ -89,14 +93,20 @@ use crate::{AsyncClient, ClientError, SystemClock, TransportError};
 
 /// The sub-protocol of the store notifications (`StoreNotification`).
 const NOTIFICATION_PROTOCOL: i32 = 5;
+/// The sub-protocol of the notifications of growing data objects' parts (`GrowingObjectNotification`).
+const PART_NOTIFICATION_PROTOCOL: i32 = 7;
 
 /// What arrives unasked, routed to a destination.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Filter {
-    /// Everything that arrives unasked for this sub-protocol (5: StoreNotification, 21: channels, ...).
+    /// Everything that arrives unasked for this sub-protocol (5: StoreNotification, 7: parts of
+    /// growing objects, 1 and 21: channels, ...).
     Protocol(i32),
     /// The notifications of one subscription (protocol 5), by the subscription's request uuid.
     Subscription(Uuid),
+    /// The notifications of one subscription to parts (protocol 7), by the subscription's request
+    /// uuid (`PartSubscription::request_uuid`).
+    PartSubscription(Uuid),
     /// The session's own events: a fault the server sent, the authorization running out,
     /// a request timed out, the session closed.
     Session,
@@ -108,6 +118,7 @@ impl Filter {
         match self {
             Filter::Protocol(p) => Some(*p),
             Filter::Subscription(_) => Some(NOTIFICATION_PROTOCOL),
+            Filter::PartSubscription(_) => Some(PART_NOTIFICATION_PROTOCOL),
             Filter::Session => None,
         }
     }

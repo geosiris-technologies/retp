@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1](https://github.com/geosiris-technologies/retp/compare/retp-client-v0.5.0...retp-client-v0.5.1) - 2026-12-17
+
+### Added
+
+- *(client)* WriteReport::is_complete, one place for what a complete write is
+- *(client)* live subscriptions to the parts of growing data objects (GrowingObjectNotification 7)
+- *(client)* live subscriptions to channels (ChannelSubscribe 21, ChannelStreaming 1)
+- *(client)* growing data objects, protocols 6 and 7, continuous writing and watching
+
+### Fixed
+
+- *(client)* a route belongs to the live session that made it
+- *(client)* a replacement sent in several messages is given as one event
+- *(client)* each object of a put keeps its own answer from the tenth on
+
+### Other
+
+- *(python)* format the review fixes, and expect_err
+- format the live subscriptions, the array door and the bridge lifecycle
+- *(client)* mark the new growing types non_exhaustive before their first release
+- *(client)* a link the label already resolves
+
 ### Added
 
 - *(client)* live channel subscriptions: `LiveSession::subscribe_channels_to`, `unsubscribe_channels_from`, `start_streaming_to` and `stop_streaming_from` route ChannelSubscribe (21) and ChannelStreaming (1) to a destination, the route set before the request leaves

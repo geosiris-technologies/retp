@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1](https://github.com/geosiris-technologies/retp/compare/energyml-etp-store-v0.5.0...energyml-etp-store-v0.5.1) - 2026-12-17
+
+### Added
+
+- *(store)* pack::save, a downloaded package to disk
+- *(store)* push::Report::is_complete, used by the CLI
+- *(store)* one public door from typed values to the wire array
+
+### Other
+
+- format the live subscriptions, the array door and the bridge lifecycle
+
 ### Added
 
 - *(push)* `push::Report::is_complete`: the one definition of a push that did everything (not stopped, nothing left out)

@@ -127,6 +127,8 @@ fn each_kind_of_subscription_says_what_it_is() {
     assert_eq!(Ending::Channels(vec![1], 1u8).kind(), "channels");
     assert_eq!(Ending::<u8>::Streaming(1).kind(), "streaming");
     assert_eq!(Ending::Parts(uuid, 1u8).kind(), "parts");
+    // Breaks if `Ending::Session` is not named `session` (the stubs and the docs say it is).
+    assert_eq!(Ending::<u8>::Session(1).kind(), "session");
 }
 
 /// What ending takes is kept whole until the ending was attempted: a channels subscription carries

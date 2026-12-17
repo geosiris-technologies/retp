@@ -29,17 +29,20 @@ pub enum Ending<R = RouteId> {
     Streaming(R),
     /// `UnsubscribePartNotification` (7), by the subscription's uuid.
     Parts(Uuid, R),
+    /// The session's own events (`Filter::Session`): ending it removes the route, no request is made.
+    Session(R),
 }
 
 /// What kind of subscription it is, as Python names it (`Subscription.kind`).
 impl<R> Ending<R> {
-    /// `notifications`, `channels`, `streaming` or `parts`.
+    /// `notifications`, `channels`, `streaming`, `parts` or `session`.
     pub fn kind(&self) -> &'static str {
         match self {
             Ending::Notifications(..) => "notifications",
             Ending::Channels(..) => "channels",
             Ending::Streaming(..) => "streaming",
             Ending::Parts(..) => "parts",
+            Ending::Session(..) => "session",
         }
     }
 }
@@ -178,5 +181,11 @@ pub fn end(live: &LiveSession, ending: &Ending) -> Result<(), Failure> {
             .unsubscribe_parts_from(*uuid, *route)?
             .map(|_reason| ())
             .map_err(Failure::of_error),
+        // The session's own events are not a subscription of the store's: there is nothing to
+        // tell it, the route is removed.
+        Ending::Session(route) => {
+            live.unroute(*route);
+            Ok(())
+        }
     }
 }

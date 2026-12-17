@@ -61,9 +61,52 @@ over any `retp_client::Blocking` client (`delete_objects`, `create_dataspaces`,
 its remote, and which `tests/operations.rs` runs on a client whose other end is
 a server connection in memory (`retp_client::memory`).
 
-Not bound, though Rust has them: catch-up (`changes_since`) and the growing objects'
-own requests (`retp_client::growing`). Not bound because Rust lacks a piece first:
-string arrays (G9), the producer side of ChannelDataLoad; section 9.
+Not bound, though Rust has them: catch-up (`changes_since`). Not bound because Rust lacks a piece
+first: string arrays (G9), the producer side of ChannelDataLoad; section 9.
+
+### GrowingObject (6)
+
+Bound, function by function. The rules are plain Rust in `src/growing.rs` (run by
+`tests/growing.rs` against a store double in memory); `src/growing_py.rs` only turns Python
+arguments into those types and the answers into dictionaries.
+
+| Python | Rust |
+|---|---|
+| `Session.parts_metadata(uris)` | `retp_client::growing::parts_metadata`; each `PartsMetadataInfo` through `Avro::to_json` |
+| `Session.growing_headers(uris, format=)` | `get_growing_headers`; the object's `Resource` through `Avro::to_json`, its bytes as `bytes` |
+| `Session.put_growing_headers(headers)` | `put_growing_headers` (`PutGrowingDataObjectsHeader`); needs `writing` |
+| `Session.get_parts(uri, uids, format=)` | `get_parts` |
+| `Session.get_parts_by_range(uri, interval, overlapping=, format=)` | `get_parts_by_range`; the `Listed`'s `ended_by` is returned beside the parts, never dropped; `interval` read by `IndexInterval::from_json_str` |
+| `Session.put_parts(uri, parts, format=)` | `put_parts`; needs `writing` |
+| `Session.delete_parts(uri, uids)` | `delete_parts`; needs `writing` |
+| `Session.replace_parts_by_range(uri, interval, parts=, overlapping=, format=)` | `replace_parts_by_range`; its one error is raised (the operation is all or nothing); needs `writing` |
+| `Session.parts_changes(uris, since, latest_only=)` | `change_annotations`; `since` is the store's UTC microseconds |
+| `Session.write_parts(uri, parts, ...)` | `growing::writer::GrowingWriter::run` over a source that asks the Python iterable for each item; options are `WriterOptions`, `journal` is `Journal::create` (or `append` with `resume`, leaving out `acknowledged_uids`); the report is `WriteReport`, `complete` is `WriteReport::is_complete`; needs `writing` |
+| `Session.write_rows(uri, lines, ...)` | the same, over `ParsedLines` and a `RowParser` (`PartsFrom`, `RowFormat`, `StationUnits`) |
+| `retp.md_interval(min, max, uom, depth_datum=)` | `growing::md_interval`, `Avro::to_json` |
+
+Decisions:
+
+- **No `GrowingWriter` class, and no context manager.** The Rust writer has no explicit end:
+  `run` takes a source and returns when it is exhausted or a bound is reached, so there is nothing
+  for `__exit__` to close, and a `with` block would pretend to a state the library does not have.
+  The Python form is `write_parts` over an iterable (the library's `PartSource` behind it).
+  `None` from the iterable is "nothing yet" (`Polled::Nothing`: the writer listens, so the session
+  stays alive). The GIL is released while the writer sends and waits, and taken for each item.
+- **A write that stops is a report, not an exception.** The parts sent before a stop are real: the
+  report says how many (`sent`, `acknowledged`, `refused`, `skipped`), why it stopped (`stopped`,
+  `detail`, `refusal`) and `complete`. A source that raises ends the write as a `failed` stop with
+  its words; it is not re-raised, which would hide the count. Only what prevents the start (a
+  journal that does not open, a bad option, a read-only session) raises.
+- **Plain data crosses as Python data**: a part is a uid and `bytes` (or `str`, UTF-8), parts are
+  `{uid: data}`; headers and annotations are what the library's `Avro::to_json` writes.
+- Keyed answers come back **in the order asked**, `(found_or_written, errors)` as for
+  `delete_objects`; a uid or URI given twice is refused (`ValueError`) before anything is sent.
+- `Remote::Rest` has no GrowingObject: the library's refusal is kept as it is.
+- Concurrency (issue #33) is untouched: one request at a time per session; `write_parts` holds
+  the session for its whole run, so another thread gets `SessionBusy`.
+- TODO(verify): `write_parts` and `write_rows` against a live store and under an interpreter
+  (the suite runs the plain-Rust layer only).
 
 ### Live subscriptions
 
@@ -439,5 +482,6 @@ it to a destination - nobody polls.
 - Whether `retp` and `energyml.rust` should be one wheel one day. They are two
   now so that the ETP stack does not weigh on the people who only read EPC files,
   and the other way round; the dependency allow-list test keeps it that way.
-- The subscriptions of the parts of a growing object are bound; the growing object's own requests
-  (`parts_metadata`, `get_parts_by_range`, `put_parts` ...) are not yet.
+- The subscriptions of the parts of a growing object and the growing object's own requests are
+  bound (section 2, GrowingObject (6)); a subscription that does not occupy the session, for a
+  writer that also listens, waits for the live route of protocol 7 (P8).

@@ -21,6 +21,7 @@
 //!
 //! Usage: `docs/python.md`.
 
+pub mod growing;
 pub mod lifecycle;
 pub mod session;
 pub mod streams;
@@ -30,5 +31,7 @@ pub mod streams;
 // other member, through feature unification. maturin turns `python` on.
 #[cfg(feature = "python")]
 pub mod bindings;
+#[cfg(feature = "python")]
+pub mod growing_py;
 #[cfg(feature = "python")]
 pub mod notifications;

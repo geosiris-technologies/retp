@@ -975,7 +975,7 @@ impl Session {
         }
     }
 
-    fn remote(&mut self) -> Result<&mut Remote, Failure> {
+    pub(crate) fn remote(&mut self) -> Result<&mut Remote, Failure> {
         self.remote
             .as_mut()
             .ok_or_else(|| Failure::new(Kind::ConnectionLost, "the session is closed"))
@@ -1545,7 +1545,7 @@ fn refuse_repeats(uris: &[String]) -> Result<(), Failure> {
 
 /// A keyed answer, back in the order asked. A label the answer does not
 /// carry is said, not skipped.
-fn in_order<T>(asked: &[String], mut answers: BTreeMap<String, Result<T, ErrorInfo>>) -> Outcomes<T> {
+pub(crate) fn in_order<T>(asked: &[String], mut answers: BTreeMap<String, Result<T, ErrorInfo>>) -> Outcomes<T> {
     let mut out = Outcomes {
         done: Vec::new(),
         failed: Vec::new(),

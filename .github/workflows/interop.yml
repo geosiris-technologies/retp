@@ -76,6 +76,44 @@ jobs:
           cargo run -q -p retp-conformance --bin retp-conformance --
           ws://127.0.0.1:9002 --write --out interop-report.md --json interop-report.json
 
+      # The Python examples of docs/protocols/, run against the same server. This
+      # workflow builds no wheel, so one is built the way python.yml builds its
+      # pull-request wheel (the same maturin action, profile, features and
+      # manylinux image: nothing new), installed alone in a virtual environment
+      # with numpy, and the examples are run from outside the source tree so
+      # that the installed module is the one imported. They create and delete
+      # dataspaces named docs-*; the server here is a scratch one.
+      # TODO(verify): that the examples' assumptions hold on open-etp-server
+      # (StoreNotification, SupportedTypes, ChannelSubscribe, transactions
+      # over a given dataspace); the first run says.
+      - uses: actions/setup-python@v7
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+
+      - name: Build the Python wheel
+        uses: PyO3/maturin-action@v1
+        if: ${{ !cancelled() }}
+        with:
+          command: build
+          args: --profile dist --manifest-path crates/retp-python/Cargo.toml --out dist --features python,pyo3/extension-module,hdf5-static
+          manylinux: "2_28"
+          sccache: "true"
+          before-script-linux: command -v cmake >/dev/null || yum install -y cmake
+
+      - name: Documentation examples (docs/protocols)
+        if: ${{ !cancelled() }}
+        env:
+          RETP_DOC_URL: ws://127.0.0.1:9002
+        run: |
+          python scripts/doc-examples.py --self-test
+          python -m venv "$RUNNER_TEMP/venv"
+          . "$RUNNER_TEMP/venv/bin/activate"
+          pip install numpy
+          pip install --no-index --find-links dist retp
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/scripts/doc-examples.py" --pages "$GITHUB_WORKSPACE/docs/protocols"
+
       - name: Server log
         if: always()
         run: docker logs open-etp-server || true

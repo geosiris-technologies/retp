@@ -1,9 +1,14 @@
-//! `Session.subscribe` - **conversion, and nothing else**.
+//! `Session.subscribe`, `subscribe_channels`, `start_streaming`, `subscribe_parts` - **conversion,
+//! and nothing else**.
 //!
-//! Behind the `python` feature, like [`crate::bindings`]. The subscription itself is the
-//! live session's (`LiveSession::subscribe_to`), and what an arrival looks like is
+//! Behind the `python` feature, like [`crate::bindings`]. The subscriptions themselves are the
+//! live session's (`LiveSession::subscribe_to`, `subscribe_channels_to`, `start_streaming_to`,
+//! `subscribe_parts_to`), and what an arrival looks like is
 //! `retp_client::live::destination::as_json`'s: this file turns that JSON into a Python
-//! dictionary, hands it to a callable or a queue, and releases the GIL while it waits.
+//! dictionary, hands it to a callable or a queue, and releases the GIL while it waits. What the
+//! answers of the store come to, and how each kind ends, is `crate::streams`'s (plain Rust,
+//! tested without an interpreter). **Events reach Python without holding the session**: they are
+//! delivered on the live session's dispatcher thread, so requests go on meanwhile.
 //!
 //! Where an arrival goes is chosen by `to`:
 //!
@@ -25,15 +30,16 @@ use std::time::{Duration, Instant};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use retp_client::live::destination::as_json;
-use retp_client::live::{Destination, JsonLines, Queue, RouteId};
+use retp_client::growing::notification::PartSubscription;
+use retp_client::live::{Destination, JsonLines, Queue};
 use retp_client::native::random_uuid;
 use retp_client::notifications::{Watch, uuid_text};
 use retp_proto::connection::Event;
-use retp_types::datatypes::Uuid;
 
 use crate::bindings::{PySession, failed};
 use crate::lifecycle::{Attempt, end_once};
 use crate::session::{Failure, Kind, parse_scope};
+use crate::streams::{self, Ending};
 
 /// How many arrivals a subscription without a destination keeps for the reader before the
 /// newest are dropped and counted (`Subscription.lost`).
@@ -125,14 +131,21 @@ impl Destination for PyCallback {
 /// With a path or a callable it only holds the subscription: `close()` ends it.
 #[pyclass(name = "Subscription")]
 pub struct PySubscription {
-    /// The subscription's uuid, as text.
-    id: String,
-    /// The context it watches.
-    uri: String,
+    /// The subscription's uuid, as text; none for the protocols that name no subscription
+    /// (channels, streaming).
+    id: Option<String>,
+    /// The context it watches; none for channels and streaming.
+    uri: Option<String>,
+    /// The channels the store accepted (`subscribe_channels`), empty otherwise.
+    channels: Vec<i64>,
+    /// The channels it refused, with why (`subscribe_channels`), empty otherwise.
+    refused: Vec<(i64, Failure)>,
     /// The session it runs on, to end it.
     session: Py<PySession>,
+    /// `"notifications"`, `"channels"`, `"streaming"` or `"parts"`.
+    kind: &'static str,
     /// What ending it takes; `None` once ended.
-    open: Mutex<Option<(Uuid, RouteId)>>,
+    open: Mutex<Option<Ending>>,
     /// The queue's reading end, when no destination was given. A receiver is `Send` but not
     /// `Sync`, which a `#[pyclass]` must be: the mutex.
     arrivals: Option<Mutex<Receiver<Event>>>,
@@ -142,7 +155,7 @@ pub struct PySubscription {
 }
 
 impl PySubscription {
-    fn open(&self) -> MutexGuard<'_, Option<(Uuid, RouteId)>> {
+    fn open(&self) -> MutexGuard<'_, Option<Ending>> {
         self.open.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -183,16 +196,44 @@ impl PySubscription {
 
 #[pymethods]
 impl PySubscription {
-    /// The subscription's uuid, as text.
+    /// The subscription's uuid, as text; `None` for a subscription to channels or a streaming,
+    /// which the protocol names by nothing.
     #[getter]
-    fn id(&self) -> String {
+    fn id(&self) -> Option<String> {
         self.id.clone()
     }
 
-    /// The context URI it watches.
+    /// The context URI it watches; `None` for channels and streaming.
     #[getter]
-    fn uri(&self) -> String {
+    fn uri(&self) -> Option<String> {
         self.uri.clone()
+    }
+
+    /// `"notifications"`, `"channels"`, `"streaming"` or `"parts"`.
+    #[getter]
+    fn kind(&self) -> &'static str {
+        self.kind
+    }
+
+    /// The ids of the channels the store accepted (`subscribe_channels`); empty for the others.
+    #[getter]
+    fn channels(&self) -> Vec<i64> {
+        self.channels.clone()
+    }
+
+    /// The channels the store refused, `{channel_id: {"kind", "code", "message"}}`: they are not
+    /// subscribed. Empty when it accepted all of them, and for the other kinds.
+    #[getter]
+    fn refused<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, pyo3::types::PyDict>> {
+        let out = pyo3::types::PyDict::new(py);
+        for (id, failure) in &self.refused {
+            let row = pyo3::types::PyDict::new(py);
+            row.set_item("kind", failure.kind.exception_name())?;
+            row.set_item("code", failure.code)?;
+            row.set_item("message", &failure.message)?;
+            out.set_item(id, row)?;
+        }
+        Ok(out)
     }
 
     /// Whether `close()` was called (or the session ended it).
@@ -208,31 +249,26 @@ impl PySubscription {
         self.queue.upgrade().map_or(0, |queue| queue.lost())
     }
 
-    /// End the subscription (`UnsubscribeNotifications`) and its route. Closing twice does
-    /// nothing. A refusal by the server is raised as `ServerError`.
+    /// End the subscription (`UnsubscribeNotifications`, `UnsubscribeChannels`, `StopStreaming` or
+    /// `UnsubscribePartNotification`, by its kind) and its route. Closing twice does nothing. A
+    /// refusal by the server is raised as `ServerError`.
     ///
     /// A close that could not be made (`SessionBusy`: another thread is using the session)
     /// leaves the subscription open, and `closed` says so: call `close()` again. Once the
     /// request was made the route is gone whatever the server answered (the library's rule),
     /// so the subscription counts as closed even when the answer is a refusal.
     fn close(&self, py: Python<'_>) -> PyResult<()> {
-        end_once(&self.open, |(uuid, route)| {
+        end_once(&self.open, |ending| {
             // Borrowed, and the borrow kept while the GIL is released; the session's own
             // lock refuses (`SessionBusy`) when another thread is using it.
             let guard = self.session.borrow(py);
             let session: &PySession = &guard;
             let outcome = py.detach(|| {
-                session.with_live("ending a subscription", |live| live.unsubscribe_from(uuid, route))
+                session.with_live("ending a subscription", |live| streams::end(live, &ending))
             });
             match outcome {
                 Err(not_made) => Attempt::NotMade(failed(not_made)),
-                Ok(Err(client)) => Attempt::Made(Err(failed(Failure::from(client)))),
-                Ok(Ok(Err(refusal))) => Attempt::Made(Err(failed(Failure {
-                    kind: Kind::Server,
-                    message: refusal.message,
-                    code: Some(refusal.code),
-                }))),
-                Ok(Ok(Ok(_))) => Attempt::Made(Ok(())),
+                Ok(made) => Attempt::Made(made.map_err(failed)),
             }
         })
     }
@@ -282,7 +318,84 @@ impl PySubscription {
     }
 
     fn __repr__(&self) -> String {
-        format!("Subscription(id={}, uri={})", self.id, self.uri)
+        match (&self.id, &self.uri) {
+            (Some(id), Some(uri)) => format!("Subscription(kind={}, id={id}, uri={uri})", self.kind),
+            _ => format!("Subscription(kind={}, channels={:?})", self.kind, self.channels),
+        }
+    }
+}
+
+/// Where the arrivals of a new subscription go, built from `to`.
+struct Sink {
+    destination: Arc<dyn Destination>,
+    /// The queue's reading end, when no destination was given.
+    arrivals: Option<Mutex<Receiver<Event>>>,
+    queue: Weak<Queue>,
+}
+
+/// The destination `to` names: a queue the subscription reads, a JSON Lines file, a callable.
+fn sink(to: Option<&Bound<'_, PyAny>>) -> PyResult<Sink> {
+    let target = target_of(to)?;
+    Ok(match &target {
+        Target::Queue => {
+            let (queue, receiver) = Queue::bounded(QUEUE_CAPACITY);
+            let queue = Arc::new(queue);
+            Sink {
+                destination: Arc::clone(&queue) as Arc<dyn Destination>,
+                arrivals: Some(Mutex::new(receiver)),
+                queue: Arc::downgrade(&queue),
+            }
+        }
+        Target::File(path) => {
+            let file = JsonLines::create(path).map_err(|e| {
+                failed(Failure {
+                    kind: Kind::Local,
+                    message: format!("cannot create {}: {e}", path.display()),
+                    code: None,
+                })
+            })?;
+            Sink {
+                destination: Arc::new(file) as Arc<dyn Destination>,
+                arrivals: None,
+                queue: Weak::new(),
+            }
+        }
+        Target::Callable => {
+            let callable = to.expect("a callable target has a `to`").clone().unbind();
+            Sink {
+                destination: Arc::new(PyCallback::new(callable)) as Arc<dyn Destination>,
+                arrivals: None,
+                queue: Weak::new(),
+            }
+        }
+    })
+}
+
+/// The server's refusal of a whole subscription, as the failure it raises.
+fn refused(refusal: retp_types::datatypes::ErrorInfo) -> PyErr {
+    failed(Failure::of_error(refusal))
+}
+
+/// What a subscription is made of once the store accepted it.
+struct Opened {
+    kind_ending: Ending,
+    id: Option<String>,
+    uri: Option<String>,
+    channels: Vec<i64>,
+    refused: Vec<(i64, Failure)>,
+}
+
+fn subscription(py: Python<'_>, session: &Py<PySession>, sink: Sink, opened: Opened) -> PySubscription {
+    PySubscription {
+        id: opened.id,
+        uri: opened.uri,
+        kind: opened.kind_ending.kind(),
+        channels: opened.channels,
+        refused: opened.refused,
+        session: session.clone_ref(py),
+        open: Mutex::new(Some(opened.kind_ending)),
+        arrivals: sink.arrivals,
+        queue: sink.queue,
     }
 }
 
@@ -302,37 +415,8 @@ pub fn subscribe(
     with_data: bool,
     to: Option<&Bound<'_, PyAny>>,
 ) -> PyResult<PySubscription> {
-    let target = target_of(to)?;
     let scope = parse_scope(scope).map_err(failed)?;
-    let (destination, arrivals, queue): (Arc<dyn Destination>, _, _) = match &target {
-        Target::Queue => {
-            let (queue, receiver) = Queue::bounded(QUEUE_CAPACITY);
-            let queue = Arc::new(queue);
-            (
-                Arc::clone(&queue) as Arc<dyn Destination>,
-                Some(Mutex::new(receiver)),
-                Arc::downgrade(&queue),
-            )
-        }
-        Target::File(path) => {
-            let file = JsonLines::create(path).map_err(|e| {
-                failed(Failure {
-                    kind: Kind::Local,
-                    message: format!("cannot create {}: {e}", path.display()),
-                    code: None,
-                })
-            })?;
-            (Arc::new(file) as Arc<dyn Destination>, None, Weak::new())
-        }
-        Target::Callable => {
-            let callable = to.expect("a callable target has a `to`").clone().unbind();
-            (
-                Arc::new(PyCallback::new(callable)) as Arc<dyn Destination>,
-                None,
-                Weak::new(),
-            )
-        }
-    };
+    let sink = sink(to)?;
     let mut watch = Watch::of(uri, random_uuid());
     watch.depth = depth;
     watch.scope = scope;
@@ -342,26 +426,120 @@ pub fn subscribe(
 
     let guard = session.borrow(py);
     let owner: &PySession = &guard;
+    let destination = Arc::clone(&sink.destination);
     let outcome = py.detach(|| owner.with_live("subscribe", |live| live.subscribe_to(&watch, destination)));
     let route = match outcome.map_err(failed)? {
         Err(client) => return Err(failed(Failure::from(client))),
-        Ok(Err(refusal)) => {
-            return Err(failed(Failure {
-                kind: Kind::Server,
-                message: refusal.message,
-                code: Some(refusal.code),
-            }));
-        }
+        Ok(Err(refusal)) => return Err(refused(refusal)),
         Ok(Ok(route)) => route,
     };
-    Ok(PySubscription {
-        id: uuid_text(&uuid),
-        uri: uri.to_string(),
-        session: session.clone_ref(py),
-        open: Mutex::new(Some((uuid, route))),
-        arrivals,
-        queue,
-    })
+    let opened = Opened {
+        kind_ending: Ending::Notifications(uuid, route),
+        id: Some(uuid_text(&uuid)),
+        uri: Some(uri.to_string()),
+        channels: Vec::new(),
+        refused: Vec::new(),
+    };
+    Ok(subscription(py, session, sink, opened))
+}
+
+/// Subscribe to channels (ChannelSubscribe, 21): `channels` are the `ChannelSubscribeInfo` JSON
+/// texts. **The route of protocol 21 hears every channel event of the session**, whichever call
+/// subscribed it (the store names channels by id, not by a subscription). A store that accepts none
+/// raises; one that accepts some leaves the others in `Subscription.refused`.
+pub fn subscribe_channels(
+    py: Python<'_>,
+    session: &Py<PySession>,
+    channels: &[String],
+    to: Option<&Bound<'_, PyAny>>,
+) -> PyResult<PySubscription> {
+    let asked = streams::channels_from_json(channels).map_err(failed)?;
+    let sink = sink(to)?;
+    let guard = session.borrow(py);
+    let owner: &PySession = &guard;
+    let destination = Arc::clone(&sink.destination);
+    let outcome = py.detach(|| {
+        owner.with_live("subscribe_channels", |live| {
+            live.subscribe_channels_to(&asked, destination)
+        })
+    });
+    let came = outcome
+        .map_err(failed)?
+        .map_err(|client| failed(Failure::from(client)))?;
+    let opened = streams::channels_opened(&asked, came.route, came.outcomes).map_err(failed)?;
+    let opened = Opened {
+        kind_ending: Ending::Channels(opened.accepted.clone(), opened.route),
+        id: None,
+        uri: None,
+        channels: opened.accepted,
+        refused: opened.refused,
+    };
+    Ok(subscription(py, session, sink, opened))
+}
+
+/// Ask a producer to stream (ChannelStreaming, 1, `StartStreaming`): what it streams (channel
+/// metadata, data, truncations) goes to `to`. The message expects no answer, so nothing here says
+/// the producer took it up: the first arrival does.
+pub fn start_streaming(
+    py: Python<'_>,
+    session: &Py<PySession>,
+    to: Option<&Bound<'_, PyAny>>,
+) -> PyResult<PySubscription> {
+    let sink = sink(to)?;
+    let guard = session.borrow(py);
+    let owner: &PySession = &guard;
+    let destination = Arc::clone(&sink.destination);
+    let outcome = py.detach(|| owner.with_live("start_streaming", |live| live.start_streaming_to(destination)));
+    let route = outcome
+        .map_err(failed)?
+        .map_err(|client| failed(Failure::from(client)))?;
+    let opened = Opened {
+        kind_ending: Ending::Streaming(route),
+        id: None,
+        uri: None,
+        channels: Vec::new(),
+        refused: Vec::new(),
+    };
+    Ok(subscription(py, session, sink, opened))
+}
+
+/// Subscribe to the parts of the growing data object at `uri` (GrowingObjectNotification, 7): the
+/// route is the subscription's request uuid, which the store repeats in each notification. A session
+/// without protocol 7 is refused by the library, by name.
+pub fn subscribe_parts(
+    py: Python<'_>,
+    session: &Py<PySession>,
+    uri: &str,
+    with_data: bool,
+    format: &str,
+    to: Option<&Bound<'_, PyAny>>,
+) -> PyResult<PySubscription> {
+    let sink = sink(to)?;
+    let mut wanted = PartSubscription::of(uri, random_uuid());
+    wanted.include_object_data = with_data;
+    wanted.format = format.to_string();
+    let uuid = wanted.request_uuid;
+    let guard = session.borrow(py);
+    let owner: &PySession = &guard;
+    let destination = Arc::clone(&sink.destination);
+    let outcome = py.detach(|| {
+        owner.with_live("subscribe_parts", |live| {
+            live.subscribe_parts_to(&wanted, destination)
+        })
+    });
+    let route = match outcome.map_err(failed)? {
+        Err(client) => return Err(failed(Failure::from(client))),
+        Ok(Err(refusal)) => return Err(refused(refusal)),
+        Ok(Ok(route)) => route,
+    };
+    let opened = Opened {
+        kind_ending: Ending::Parts(uuid, route),
+        id: Some(uuid_text(&uuid)),
+        uri: Some(uri.to_string()),
+        channels: Vec::new(),
+        refused: Vec::new(),
+    };
+    Ok(subscription(py, session, sink, opened))
 }
 
 #[cfg(test)]

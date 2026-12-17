@@ -57,8 +57,8 @@ pub enum Attempt<E> {
 /// called. The cell is cleared **after** the attempt, and only if the attempt was made - so a
 /// busy session leaves the subscription open, and a second `close()` tries again, instead of
 /// reporting a closed subscription that is still live.
-pub fn end_once<T: Copy, E>(cell: &Mutex<Option<T>>, end: impl FnOnce(T) -> Attempt<E>) -> Result<(), E> {
-    let state = *cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+pub fn end_once<T: Clone, E>(cell: &Mutex<Option<T>>, end: impl FnOnce(T) -> Attempt<E>) -> Result<(), E> {
+    let state = cell.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     let Some(state) = state else {
         return Ok(());
     };

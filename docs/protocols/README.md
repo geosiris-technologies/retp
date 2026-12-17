@@ -49,13 +49,15 @@ the ETP v1.2 specification.
 | Protocol | Id | Page | What you call |
 |---|---|---|---|
 | Core | 0 | [Core](core.md) | `retp.connect`, `retp.probe`, `Session.negotiated`, `Session.close`, `Session.ping`, `Session.reauthorize`, `Session.renew`, `Session.events` |
+| ChannelStreaming | 1 | [ChannelStreaming](channel-streaming.md) | `start_streaming` |
 | Discovery | 3 | [Discovery](discovery.md) | `Session.resources`, `Session.changes_since` |
-| Store | 4 | [Store](store.md) | `get_object`, `get_objects`, `put_objects`, `push_epc`, `delete_objects`, `download_epc` |
+| Store | 4 | [Store](store.md) | `get_object`, `get_objects`, `put_objects`, `push_epc`, `delete_objects`, `download_epc`, `download` |
 | StoreNotification | 5 | [StoreNotification](store-notification.md) | `Session.subscribe` |
 | GrowingObject | 6 | [GrowingObject](growing-object.md) | `parts_metadata`, `growing_headers`, `put_growing_headers`, `get_parts`, `get_parts_by_range`, `put_parts`, `delete_parts`, `replace_parts_by_range`, `parts_changes`, `retp.md_interval`, `write_parts`, `write_rows` |
-| DataArray (read) | 9 | [DataArray](data-array.md) | `array_metadata`, `read_array` |
+| GrowingObjectNotification | 7 | [GrowingObjectNotification](growing-object-notification.md) | `subscribe_parts` |
+| DataArray | 9 | [DataArray](data-array.md) | `array_metadata`, `read_array`, `put_arrays`, `declare_array`, `put_subarray` |
 | Transaction | 18 | [Transaction](transaction.md) | `start_transaction`, `commit_transaction`, `rollback_transaction` |
-| ChannelSubscribe (metadata and ranges) | 21 | [ChannelSubscribe](channel-subscribe.md) | `channel_metadata`, `get_ranges` |
+| ChannelSubscribe | 21 | [ChannelSubscribe](channel-subscribe.md) | `channel_metadata`, `get_ranges`, `subscribe_channels` |
 | Dataspace | 24 | [Dataspace](dataspace.md) | `dataspaces`, `put_dataspaces`, `delete_dataspaces` |
 | SupportedTypes | 25 | [SupportedTypes](supported-types.md) | `supported_types` |
 
@@ -67,14 +69,11 @@ library first (the bridge carries no functionality that Rust lacks: see
 
 | Protocol | Id | What is missing |
 |---|---|---|
-| ChannelStreaming | 1 | all of it |
 | ChannelDataFrame | 2 | all of it |
-| GrowingObjectNotification | 7 | all of it |
-| DataArray, writing | 9 | `PutDataArrays`, `PutDataSubarrays`, `PutUninitializedDataArrays` have no call of their own (`push_epc` does send the arrays of an EPC package, planned by the Rust library) |
 | DiscoveryQuery | 13 | all of it (`FindResources`) |
 | StoreQuery | 14 | all of it (`FindDataObjects`) |
 | GrowingObjectQuery | 16 | all of it |
-| ChannelSubscribe, subscribing | 21 | `SubscribeChannels` and the messages that follow it (`ChannelData`, `ChannelsTruncated`, `RangeReplaced`, `UnsubscribeChannels`, `SubscriptionsStopped`), `CancelGetRanges`, `GetChangeAnnotations` |
+| ChannelSubscribe | 21 | `CancelGetRanges`, `GetChangeAnnotations` |
 | ChannelDataLoad | 22 | all of it |
 
 Protocols 13 and 14 (the two query protocols, with the OData `$filter` option of

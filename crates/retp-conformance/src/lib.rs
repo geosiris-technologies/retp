@@ -41,6 +41,8 @@ use retp_proto::negotiate::Negotiated;
 use retp_proto::wire::{Delivery, Place};
 use retp_types::datatypes::MessageHeader;
 
+pub mod certification_reads;
+pub mod certification_writes;
 pub mod checks;
 pub mod exchanges;
 pub mod growing;
@@ -645,6 +647,12 @@ pub struct Seen {
     pub session: Option<usize>,
     /// The index in `headers` where each session after the first began.
     pub sessions_from: Vec<usize>,
+    /// How many ProtocolExceptions were received whole, for
+    /// `wire.exception-shape` (`certification_reads`).
+    pub exceptions: usize,
+    /// What the wire said of each ProtocolException that filled both `error`
+    /// and `errors`: it refuses them, so they are never a delivery.
+    pub malformed_exceptions: Vec<String>,
 }
 
 impl Seen {
@@ -654,6 +662,7 @@ impl Seen {
             self.headers
                 .push((delivery.header.clone(), delivery.place, delivery.last));
         }
+        crate::certification_reads::count_exceptions(self, deliveries);
     }
 
     /// Note how long one call took, and what it was.

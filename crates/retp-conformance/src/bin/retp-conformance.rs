@@ -208,6 +208,9 @@ fn main() -> Result<ExitCode> {
         return over_rest(&args, endpoint, report, options);
     }
 
+    // The challenges the `.well-known` document advertises (`AuthorizationDetails`), for
+    // `core.authorize.challenges`.
+    let mut advertised: Option<Vec<String>> = None;
     // --- §4.3.1: the server says what it is before any connection --------------
     let mut fetched = native::fetch_server_capabilities(&endpoint);
     if let Err(why) = &fetched
@@ -249,6 +252,12 @@ fn main() -> Result<ExitCode> {
             let details = capabilities
                 .endpoint_capabilities
                 .contains_key("AuthorizationDetails");
+            advertised = retp_proto::capabilities::Capabilities::read(
+                &capabilities.endpoint_capabilities,
+                retp_proto::capabilities::Scope::Endpoint,
+            )
+            .strings(retp_proto::capabilities::names::AUTHORIZATION_DETAILS)
+            .map(<[String]>::to_vec);
             report.findings.push(Finding {
                 id: "well-known.authorization-details",
                 section: "§4.1.2 §3, §5.2.3",
@@ -396,6 +405,7 @@ fn main() -> Result<ExitCode> {
     };
     let checked = checks::run_with(&mut session, &options, &args.url, &mut progress);
     absorb(&mut report, checked);
+    let main_session_id = retp_conformance::Session::session(&session).session_id;
     let client = session.into_inner();
     if let Err(why) = client.close("conformance checked") {
         report.findings.push(Finding {
@@ -425,17 +435,30 @@ fn main() -> Result<ExitCode> {
     let _ = write_reports(&report, args.out.as_deref(), args.json.as_deref());
     // The second wire is asked for as the first was: the partition and the
     // extra headers go with it.
+    let for_authorize = for_raw.clone();
     let shake = handshake(&args.url, Profile::Native, &settings)
         .map_err(|why| why.to_string())
         .and_then(|shake| endpoint.adapt(shake).map_err(|why| why.to_string()));
     match shake {
         Ok(shake) => match WebSocketTransport::connect(&shake, certificates) {
-            Ok(transport) => report.findings.extend(raw::checks(
-                transport,
-                SystemClock,
-                for_raw,
-                endpoint.credentials.clone(),
-            )),
+            Ok(transport) => {
+                let mut raw_session_id = None;
+                report.findings.extend(raw::checks_noting_session(
+                    transport,
+                    SystemClock,
+                    for_raw,
+                    endpoint.credentials.clone(),
+                    &mut raw_session_id,
+                ));
+                if let Some(raw_session_id) = raw_session_id {
+                    report
+                        .findings
+                        .push(retp_conformance::certification_reads::session_ids_distinct(&[
+                            ("the session of the checks", main_session_id),
+                            ("the raw session", raw_session_id),
+                        ]));
+                }
+            }
             Err(why) => report.findings.push(Finding {
                 id: "raw.session",
                 section: "§5.2.1.1",
@@ -508,6 +531,28 @@ fn main() -> Result<ExitCode> {
             }
         }
     });
+    // --- A client that has not authorized, or not rightly ---------------------------
+    // Each check opens a WebSocket of its own, without credentials, the attributes in
+    // the query string: a server may drop the connection at the first refusal.
+    let mut without_credentials = || -> Result<WebSocketTransport, String> {
+        let settings = HandshakeSettings {
+            max_message: None,
+            max_frame: None,
+            authorization: None,
+        };
+        let shake = handshake(&args.url, Profile::Browser, &settings)
+            .map_err(|why| why.to_string())
+            .and_then(|shake| endpoint.adapt(shake).map_err(|why| why.to_string()))?;
+        WebSocketTransport::connect(&shake, certificates).map_err(|why| why.to_string())
+    };
+    report
+        .findings
+        .extend(retp_conformance::certification_writes::authorize_checks(
+            &mut without_credentials,
+            &SystemClock,
+            &for_authorize,
+            advertised.as_deref(),
+        ));
     finish(&report, args.out.as_deref(), args.json.as_deref())
 }
 

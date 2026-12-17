@@ -223,6 +223,56 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
     assert packed["epc"][:2] == b"PK"        # an EPC is a zip file
 ```
 
+### To disk: `download_epc(path=...)`
+
+With `path`, the package is written instead of returned: the archive at `path`
+(folders created), and each array into the HDF5 file the package names for it,
+**beside the archive**. It returns `{"epc", "arrays", "objects", "left_out",
+"taken"}`: the paths written (`arrays`, in the order of the package's arrays) and
+what the package lacks. A file name that is absolute or climbs out of the archive's
+folder raises `retp.LocalError` before anything is written.
+
+```python
+import zipfile
+
+with retp.connect(URL, token=TOKEN) as session:
+    saved = session.download_epc(SPACE, arrays=False, path="out/space.epc")
+    print(saved["epc"], saved["objects"], "object(s)", saved["left_out"])
+    assert saved["objects"] >= 1
+    assert os.path.exists(saved["epc"])
+    assert zipfile.is_zipfile(saved["epc"])
+```
+
+## A whole dataspace into a directory: `download`
+
+`Session.download(dataspace, directory, ...)` reads the objects of a dataspace into
+**one file per object** (`<type>_<uuid>.<ext>`), by batches (`batch=50`), as the
+server sent them (`format="xml"` or `"json"`). It is **resumable**: each file is
+written under a temporary name and renamed once complete, so the files already there
+are its journal, and a call made again goes on where a stopped one stopped, even
+after the process died (`overwrite=True` writes them again). A lost connection opens
+a new session and asks the batch again; a batch that keeps failing is halved; after
+`retries` failures in a row the call raises `retp.ConnectionLost`, or
+`retp.LocalError` when a file cannot be written.
+
+It returns `{"listed", "written", "already_there", "failed", "unnamed",
+"listing_cut_short", "setbacks", "complete"}`: `failed` maps a URI to its failure,
+`setbacks` says in words what the run did to go on. **Check `complete`**: a call that
+returns is not necessarily a download in full.
+
+```python
+with retp.connect(URL, token=TOKEN) as session:
+    report = session.download(SPACE, "out/files")
+    print(report)
+    assert report["complete"], report
+    assert report["written"] >= 1
+    first = report["written"]
+
+    # Again: what is there is not fetched again.
+    again = session.download(SPACE, "out/files")
+    assert again["complete"], again
+    assert again["written"] == 0 and again["already_there"] == first
+
 ## Writing over what changed: `expected`, `overwrite`, `conflicts`
 
 ETP has no conditional write: a put replaces whatever is there (section 9.1.1, page

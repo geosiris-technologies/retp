@@ -94,6 +94,229 @@ const LISTS_DELETED: Rule = Rule {
     protocol: 3,
 };
 
+// ===========================================================================
+// This crate's own defects: what the OpenSession said
+// ===========================================================================
+
+/// The findings the `OpenSession` gives: each fault of the server that the
+/// client took as meant (`Negotiated::deviations`), and the capabilities whose
+/// values the specification bounds.
+///
+/// **A MUST that the client tolerates is a `Fail` here.** The client keeps a
+/// session going with a server that makes small mistakes, on purpose; the
+/// report is the place where the mistake is said. Each finding says that the
+/// client tolerated it, and that the session went on.
+pub(crate) fn open_session_findings(negotiated: &Negotiated, rest: bool) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for deviation in &negotiated.deviations {
+        out.push(match broken_must(deviation) {
+            Some(finding) => finding,
+            None => Finding::new(
+                "core.open-session.deviation",
+                "§5.3.2",
+                deviation.rule,
+                None,
+                Verdict::Tolerated,
+                format!("{} - taken as: {}", deviation.what, deviation.taken_as),
+            ),
+        });
+    }
+    if !rest {
+        out.push(change_propagation_period(negotiated));
+    }
+    out
+}
+
+/// A deviation of the OpenSession that breaks a MUST of §5.3.2 (p. 118), as a
+/// failure - or the one that is only written for RequestSession, as tolerated.
+///
+/// The deviations are told apart by their wording, which is `retp-proto`'s
+/// (`negotiate.rs`); the self-check tests open a session with each of them, so
+/// that a change of wording shows there.
+fn broken_must(deviation: &Deviation) -> Option<Finding> {
+    let what = deviation.what.as_str();
+    let tolerated = format!(
+        "{what}. This client tolerates it ({}), so the session went on; the server breaks the rule all the same",
+        deviation.taken_as
+    );
+    if what.starts_with("the OpenSession lists Core") {
+        return Some(Finding::new(
+            "core.open-session.core-listed",
+            "§5.3.2 (p. 118), §5.2.1.1 step 9.b.iv",
+            "OpenSession.supportedProtocols MUST NOT list Core (protocol 0): Core is always spoken",
+            None,
+            Verdict::Fail,
+            tolerated,
+        ));
+    }
+    if what.starts_with("the OpenSession offers") && what.contains("which was not requested") {
+        return Some(Finding::new(
+            "core.open-session.unrequested-protocol",
+            "§5.3.2 (p. 118), §5.2.2 row 5.2",
+            "The server MUST NOT offer to support any protocol the client did not request",
+            None,
+            Verdict::Fail,
+            tolerated,
+        ));
+    }
+    if what.contains("gives role") {
+        return Some(Finding::new(
+            "core.open-session.role-changed",
+            "§5.3.2 (p. 118), §5.2.2 row 5.2",
+            "The server MUST NOT change the role the client requested for a protocol",
+            None,
+            Verdict::Fail,
+            tolerated,
+        ));
+    }
+    if what.contains("more than once") {
+        return Some(Finding::new(
+            "core.open-session.duplicate-protocol",
+            "§5.3.1 (RequestSession.requestedProtocols)",
+            "A protocol is listed once. The specification writes this for RequestSession; it has no such MUST for the OpenSession, so it is reported as tolerated",
+            None,
+            Verdict::Tolerated,
+            format!("{what}. This client keeps the last entry and the session went on"),
+        ));
+    }
+    None
+}
+
+/// `ChangePropagationPeriod`, when the server announces it: an integer from 1
+/// to 600 seconds (§3.3.2.2, p. 41). The client clamps what is out of bounds
+/// (`Capabilities::read`) and says so in `problems`; this reads them.
+fn change_propagation_period(negotiated: &Negotiated) -> Finding {
+    const ID: &str = "core.open-session.change-propagation-period";
+    const SECTION: &str = "§3.3.2.2 (p. 41)";
+    const RULE: &str = "ChangePropagationPeriod, when announced, is an integer number of seconds from 1 to 600";
+    let theirs = &negotiated.theirs;
+    for problem in theirs.problems() {
+        match problem {
+            Problem::OutOfBounds { name, sent, used } if name == names::CHANGE_PROPAGATION_PERIOD => {
+                return Finding::new(
+                    ID,
+                    SECTION,
+                    RULE,
+                    None,
+                    Verdict::Fail,
+                    format!("the server announces {sent} s; this client reads it as {used} s and the session went on"),
+                );
+            }
+            Problem::WrongType { name, .. } if name == names::CHANGE_PROPAGATION_PERIOD => {
+                return Finding::new(
+                    ID,
+                    SECTION,
+                    RULE,
+                    None,
+                    Verdict::Fail,
+                    "the server announces it as something other than a long; this client ignores it and the session went on",
+                );
+            }
+            _ => {}
+        }
+    }
+    match theirs
+        .sent(names::CHANGE_PROPAGATION_PERIOD)
+        .then(|| theirs.long(names::CHANGE_PROPAGATION_PERIOD))
+        .flatten()
+    {
+        Some(seconds) => Finding::new(ID, SECTION, RULE, None, Verdict::Pass, format!("{seconds} s")),
+        None => Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            None,
+            Verdict::NotChecked,
+            "the server does not announce ChangePropagationPeriod",
+        ),
+    }
+}
+
+// ===========================================================================
+// This crate's own defects: GetDeletedResources on a dataspace that is not one
+// ===========================================================================
+
+/// GetDeletedResources on a dataspace URI that is not valid: EINVALID_URI (9)
+/// (§8.2.1.2, p. 165). The certification suite's three tests of it are refused
+/// by its own client before they are sent.
+pub(crate) fn deleted_invalid_uri<K: Session>(client: &mut K, seen: &mut Seen, report: &mut Report) {
+    const ID: &str = "discovery.deleted.invalid-uri";
+    const SECTION: &str = "§8.2.1.2 (p. 165)";
+    const RULE: &str =
+        "If GetDeletedResources names a dataspace URI that is not valid, the store MUST send error EINVALID_URI (9)";
+    if client.is_rest() {
+        report.findings.push(Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            Some(3),
+            Verdict::NotApplicable,
+            "REST: no GetDeletedResources of this kind",
+        ));
+        return;
+    }
+    if !client.session().protocols.contains_key(&3) {
+        report.findings.push(Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            Some(3),
+            Verdict::NotApplicable,
+            "protocol 3 was not agreed for this session",
+        ));
+        return;
+    }
+    let request = GetDeletedResources {
+        dataspace_uri: "this is not a uri".into(),
+        delete_time_filter: None,
+        data_object_types: Vec::new(),
+    };
+    report.findings.push(match ask(client, seen, &request) {
+        Ok(answer) => {
+            let (keyed, whole) = errors_of(&answer);
+            let codes: Vec<i32> = keyed.values().copied().chain(whole).collect();
+            let positive = answer
+                .iter()
+                .any(|d| d.exception().is_none() && matches!(d.body, Body::Message(_)));
+            if codes.contains(&EtpError::EINVALID_URI.code()) {
+                Finding::new(ID, SECTION, RULE, Some(3), Verdict::Pass, "EINVALID_URI (9)")
+            } else if codes.is_empty() && positive {
+                Finding::new(
+                    ID,
+                    SECTION,
+                    RULE,
+                    Some(3),
+                    Verdict::Fail,
+                    "answered as if it were fine, instead of EINVALID_URI (9)",
+                )
+            } else if codes.is_empty() {
+                Finding::new(ID, SECTION, RULE, Some(3), Verdict::Fail, "neither answered nor refused")
+            } else {
+                Finding::new(
+                    ID,
+                    SECTION,
+                    RULE,
+                    Some(3),
+                    Verdict::Fail,
+                    format!(
+                        "{} instead of EINVALID_URI (9)",
+                        codes.iter().map(|c| named(*c)).collect::<Vec<_>>().join(", ")
+                    ),
+                )
+            }
+        }
+        Err(retp_client::ClientError::Invalid(incident)) => Finding::new(
+            ID,
+            SECTION,
+            RULE,
+            Some(3),
+            Verdict::NotChecked,
+            format!("the client would not send it: {}", incident.message()),
+        ),
+        Err(why) => Finding::new(ID, SECTION, RULE, Some(3), Verdict::Fail, format!("not answered: {why}")),
+    });
+}
+
 /// The error codes a response carried: by key (a map ProtocolException), and
 /// those of a single, terminating one.
 fn errors_of(answer: &[Delivery]) -> (BTreeMap<String, i32>, Vec<i32>) {

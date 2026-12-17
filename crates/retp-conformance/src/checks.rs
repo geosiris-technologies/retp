@@ -130,16 +130,11 @@ pub fn run_with<K: Session>(
         if has_xml { Verdict::Pass } else { Verdict::Fail },
         format!("formats agreed: {:?}", negotiated.formats),
     ));
-    for deviation in &negotiated.deviations {
-        report.findings.push(Finding::new(
-            "core.open-session.deviation",
-            "§5.3.2",
-            deviation.rule,
-            None,
-            Verdict::Tolerated,
-            format!("{} - taken as: {}", deviation.what, deviation.taken_as),
-        ));
-    }
+    // What the client tolerated: a broken MUST is a Fail here, a tolerance is
+    // not an excuse (`certification_writes`).
+    report
+        .findings
+        .extend(crate::certification_writes::open_session_findings(&negotiated, rest));
 
     report.exchanges.extend(client.exchanges());
     progress(&report);
@@ -677,6 +672,7 @@ pub fn run_with<K: Session>(
     progress(&report);
     // --- Every other read an agreed protocol has, on what the store holds -------
     crate::reads::run(client, &mut seen, &mut report, chosen.as_deref(), &resources);
+    crate::certification_writes::deleted_invalid_uri(client, &mut seen, &mut report);
 
     report.exchanges.extend(client.exchanges());
     progress(&report);
@@ -1661,14 +1657,20 @@ xmlns:eml=\"http://www.energistics.org/energyml/data/commonv2\" uuid=\"{object_u
                 }
                 report.findings.push(match found {
                         Some(resource) => {
-                            let fine = resource.store_created > 0 && resource.store_last_write >= resource.store_created;
+                            // §3.12.5.2 §a: the same timestamp at creation, on an object just
+                            // created - not only `>=`, which §f says of every later write.
+                            let fine = resource.store_created > 0 && resource.store_last_write == resource.store_created;
                             Finding::new(
                                 "write.object.timestamps",
                                 "§3.12.5.2 §a, §f",
                                 "When a data object is created, the store MUST set storeCreated and storeLastWrite to the same timestamp; storeLastWrite is never earlier than storeCreated",
                                 Some(3),
                                 if fine { Verdict::Pass } else { Verdict::Fail },
-                                format!("storeCreated {} storeLastWrite {}", resource.store_created, resource.store_last_write),
+                                if fine {
+                                    format!("storeCreated {} storeLastWrite {}: the same", resource.store_created, resource.store_last_write)
+                                } else {
+                                    format!("storeCreated {} storeLastWrite {}: not the same timestamp on an object just created", resource.store_created, resource.store_last_write)
+                                },
                             )
                         }
                         None => Finding::new("write.object.timestamps", "§8.2.1", "A put object is discoverable in its dataspace", Some(3), Verdict::Fail, format!("{object_uri}: put, not listed by Discovery")),

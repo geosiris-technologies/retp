@@ -426,7 +426,7 @@ fn a_conformant_store_passes_the_writes_of_the_certification_suite() {
     for id in WRITES {
         assert_eq!(verdict(&report, id), Verdict::Pass, "{id}: {report}");
     }
-    for id in ["write.object.timestamps"] {
+    for id in ["write.object.timestamps", "discovery.deleted.invalid-uri"] {
         assert_eq!(verdict(&report, id), Verdict::Pass, "{id}: {report}");
     }
 }
@@ -519,6 +519,25 @@ fn a_deleted_object_that_is_not_listed_as_deleted_is_a_failure() {
     only_red(&report, "discovery.deleted.lists-deleted");
 }
 
+/// The suite's own defects: a creation with two timestamps passed `>=`.
+#[test]
+fn an_object_created_with_two_timestamps_is_a_failure() {
+    let report = with(Writes {
+        unequal_creation_stamps: true,
+        ..Default::default()
+    });
+    assert_eq!(verdict(&report, "write.object.timestamps"), Verdict::Fail, "{report}");
+}
+
+#[test]
+fn deleted_resources_of_a_uri_that_is_not_a_dataspace_is_a_failure_when_answered() {
+    let report = with(Writes {
+        lenient_deleted_uri: true,
+        ..Default::default()
+    });
+    assert_eq!(verdict(&report, "discovery.deleted.invalid-uri"), Verdict::Fail, "{report}");
+}
+
 // ===========================================================================
 // A transport that changes what the server sends
 // ===========================================================================
@@ -574,6 +593,169 @@ fn data_objects() -> Vec<SupportedDataObject> {
             data_object_capabilities: BTreeMap::new(),
         })
         .collect()
+}
+
+// ===========================================================================
+// What the OpenSession said, and the client took as meant
+// ===========================================================================
+
+/// A full run against the store, with the OpenSession changed on its way.
+fn opened_with(change: impl FnMut(&mut OpenSession) + Send + 'static) -> Report {
+    let mut change = change;
+    let mut offer = Offer::new("a fake store", "0.1", Uuid([2; 16]));
+    offer.data_objects = data_objects();
+    let made: Made = Arc::new(Mutex::new([(DEFAULT.to_string(), BTreeMap::new())].into_iter().collect()));
+    let open = Arc::new(Mutex::new(Open::default()));
+    let arrays = Arc::new(Mutex::new(BTreeMap::new()));
+    let handlers: Vec<Box<dyn Handler>> = [3, 4, 9, 18, 24, 25]
+        .iter()
+        .map(|p| {
+            Box::new(Store {
+                protocol: *p,
+                knobs: Knobs::default(),
+                made: Arc::clone(&made),
+                open: Arc::clone(&open),
+                arrays: Arc::clone(&arrays),
+            }) as Box<dyn Handler>
+        })
+        .collect();
+    let server = Connection::server(offer, handlers, None, Uuid([0xAB; 16]), T0).unwrap();
+    let clock = ManualClock::new(T0);
+    let (offer, handlers) = writing_client(
+        "the suite's tests",
+        "0.1",
+        Uuid([1; 16]),
+        &["resqml20.*".to_string(), "eml20.*".to_string()],
+    );
+    let transport = Rewriting {
+        inner: MemoryTransport::new(server, clock.clone()),
+        rewrite: Box::new(move |bytes: Vec<u8>| {
+            let touched = retouch::<OpenSession>(&bytes, &mut change);
+            Some(touched.unwrap_or(bytes))
+        }),
+    };
+    let mut client = Client::open(transport, clock, offer, handlers, None, Settings::default()).unwrap();
+    let report = run(&mut client, &Options::default(), "memory://fake");
+    client.close("done").unwrap();
+    report
+}
+
+fn entry(protocol: i32, role: &str) -> SupportedProtocol {
+    SupportedProtocol {
+        protocol,
+        protocol_version: v12(),
+        role: role.into(),
+        protocol_capabilities: BTreeMap::new(),
+    }
+}
+
+fn absent(report: &Report, id: &str) -> bool {
+    report.findings.iter().all(|one| one.id != id)
+}
+
+fn said(report: &Report, id: &str) -> String {
+    report.findings.iter().find(|one| one.id == id).unwrap().said.clone()
+}
+
+#[test]
+fn a_conformant_open_session_has_none_of_the_open_session_failures() {
+    let report = opened_with(|_| {});
+    for id in [
+        "core.open-session.core-listed",
+        "core.open-session.unrequested-protocol",
+        "core.open-session.role-changed",
+        "core.open-session.duplicate-protocol",
+    ] {
+        assert!(absent(&report, id), "{id}: {report}");
+    }
+    assert_eq!(
+        verdict(&report, "core.open-session.change-propagation-period"),
+        Verdict::NotChecked,
+        "{report}"
+    );
+}
+
+/// The MUST NOT of §5.3.2 (p. 118): Core is not listed. The client tolerates
+/// it, and the report says so: a failure.
+#[test]
+fn a_core_listed_in_the_open_session_is_a_failure_the_client_tolerated() {
+    let report = opened_with(|open| open.supported_protocols.push(entry(0, "server")));
+    assert_eq!(verdict(&report, "core.open-session.core-listed"), Verdict::Fail, "{report}");
+    assert!(
+        said(&report, "core.open-session.core-listed").contains("tolerates"),
+        "{report}"
+    );
+    // And the session went on: the rest of the run was made.
+    assert_eq!(verdict(&report, "core.ping-pong"), Verdict::Pass, "{report}");
+}
+
+#[test]
+fn a_protocol_that_was_not_requested_is_a_failure_the_client_tolerated() {
+    let report = opened_with(|open| open.supported_protocols.push(entry(21, "store")));
+    assert_eq!(
+        verdict(&report, "core.open-session.unrequested-protocol"),
+        Verdict::Fail,
+        "{report}"
+    );
+    assert_eq!(verdict(&report, "core.ping-pong"), Verdict::Pass, "{report}");
+}
+
+#[test]
+fn a_changed_role_is_a_failure_the_client_tolerated() {
+    let report = opened_with(|open| {
+        for one in open.supported_protocols.iter_mut().filter(|one| one.protocol == 3) {
+            one.role = "producer".into();
+        }
+    });
+    assert_eq!(verdict(&report, "core.open-session.role-changed"), Verdict::Fail, "{report}");
+    assert_eq!(verdict(&report, "core.ping-pong"), Verdict::Pass, "{report}");
+}
+
+/// A protocol listed twice is overwritten without a word by the negotiation:
+/// now said, and tolerated (the rule is written for the RequestSession).
+#[test]
+fn a_protocol_listed_twice_is_said_and_tolerated() {
+    let report = opened_with(|open| {
+        let twice = open.supported_protocols.iter().find(|one| one.protocol == 3).cloned();
+        open.supported_protocols.extend(twice);
+    });
+    assert_eq!(
+        verdict(&report, "core.open-session.duplicate-protocol"),
+        Verdict::Tolerated,
+        "{report}"
+    );
+    assert_eq!(verdict(&report, "core.ping-pong"), Verdict::Pass, "{report}");
+}
+
+fn announcing(seconds: i64) -> Report {
+    opened_with(move |open| {
+        open.endpoint_capabilities.insert(
+            "ChangePropagationPeriod".into(),
+            DataValue {
+                item: DataValueItem::Long(seconds),
+            },
+        );
+    })
+}
+
+#[test]
+fn a_change_propagation_period_out_of_its_bounds_is_a_failure() {
+    for seconds in [0, 601, 3_600] {
+        let report = announcing(seconds);
+        assert_eq!(
+            verdict(&report, "core.open-session.change-propagation-period"),
+            Verdict::Fail,
+            "{seconds}: {report}"
+        );
+    }
+    for seconds in [1, 5, 600] {
+        let report = announcing(seconds);
+        assert_eq!(
+            verdict(&report, "core.open-session.change-propagation-period"),
+            Verdict::Pass,
+            "{seconds}: {report}"
+        );
+    }
 }
 
 // ===========================================================================

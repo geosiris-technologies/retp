@@ -19,7 +19,7 @@ Conventions that no annotation can say:
 """
 
 import os
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple, TypedDict, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypedDict, Union
 
 import numpy as np
 
@@ -43,6 +43,10 @@ class Resource(TypedDict):
     last_changed: int
     store_last_write: int
     store_created: int
+    alternate_uris: List[str]
+    active_status: str  # "active" or "inactive"
+    custom_data: Dict[str, Any]
+    notes: List[str]
 
 class Edge(TypedDict):
     source_uri: str
@@ -58,6 +62,8 @@ class Failure(TypedDict):
 
     kind: str
     code: Optional[int]
+    name: Optional[str]  # the ETP specification's name of `code`, None when it defines none
+    description: Optional[str]
     message: str
 
 class ArrayMetadata(TypedDict):
@@ -112,6 +118,7 @@ class PushReport(TypedDict):
     reconnections: int
     reopened: List[Dict[str, Any]]
     warnings: List[Dict[str, str]]
+    conflicts: List["Conflict"]
 
 class PushPlan(TypedDict):
     dataspace: str
@@ -155,6 +162,69 @@ class DownloadReport(TypedDict):
     setbacks: List[str]
     complete: bool
 
+class Conflict(TypedDict):
+    """An object a push found changed on the store since the time the caller knew it
+    (`expected=`): `store` is `None` when the store deleted it."""
+
+    uri: str
+    taken: int
+    store: Optional[int]
+
+class ProtocolInfo(TypedDict):
+    protocol: int
+    name: Optional[str]
+    role: str
+    version: Tuple[int, int, int, int]
+    capabilities: Dict[str, Any]
+
+class Negotiated(TypedDict):
+    """What `Session.negotiated` says the session agreed. `session_id` is None over REST."""
+
+    session_id: Optional[str]
+    server_application: str
+    server_version: str
+    protocols: List[ProtocolInfo]
+    data_objects: List[str]
+    formats: List[str]
+    compression: Optional[str]
+    max_message: Optional[int]
+    header_extensions: bool
+    capabilities: Dict[str, Any]
+    ignored: List[str]
+    deviations: List[str]
+    server_time: int
+    earliest_retained_change: int
+
+class ServerInfo(TypedDict):
+    """What `probe` read: the server's capabilities document."""
+
+    url: str
+    application_name: str
+    application_version: str
+    contact: List[str]
+    encodings: List[str]
+    formats: List[str]
+    compression: List[str]
+    protocols: List[ProtocolInfo]
+    data_objects: List[str]
+    capabilities: Dict[str, Any]
+
+class DeletedResource(TypedDict):
+    uri: str
+    deleted_time: int
+    custom_data: Dict[str, Any]
+    notes: List[str]
+
+class Changes(TypedDict):
+    written: List[Resource]
+    deleted: List[DeletedResource]
+
+class Prefetch(TypedDict):
+    objects: Dict[str, Dict[str, Any]]
+    arrays: Dict[str, List[ArrayMetadata]]
+    without_json: Dict[str, str]
+    missing: List[str]
+
 # ---------------------------------------------------------------------------
 # Exceptions (the tree is drawn in `retp.errors`)
 # ---------------------------------------------------------------------------
@@ -170,6 +240,8 @@ class SessionBusy(NotSent): ...
 
 class ServerError(RetpError):
     code: Optional[int]
+    name: Optional[str]
+    description: Optional[str]
 
 class TimedOut(RetpError): ...
 class AnswerRefused(RetpError): ...
@@ -219,6 +291,27 @@ class Subscription:
     def __enter__(self) -> "Subscription": ...
     def __exit__(self, *args: Any) -> bool: ...
 
+class GrowingHeader(TypedDict):
+    uri: str
+    format: str
+    data: bytes
+    resource: Dict[str, Any]
+
+class GrowingWriteReport(TypedDict):
+    """What `Session.write_parts` and `write_rows` did. `stopped` is one of `source_ended`,
+    `idle_timeout`, `max_parts`, `max_duration`, `refused`, `failed`, `unknown`. `complete` is
+    true only when the write stopped cleanly and no part was refused."""
+
+    sent: int
+    acknowledged: int
+    refused: int
+    skipped: int
+    batches: int
+    stopped: str
+    detail: Optional[str]
+    refusal: Optional[Dict[str, Any]]
+    complete: bool
+
 class Session:
     """An open session with an ETP server. Use it as a context manager."""
 
@@ -229,6 +322,22 @@ class Session:
     @property
     def warnings(self) -> List[str]: ...
     def ping(self) -> float: ...
+    @property
+    def negotiated(self) -> "Negotiated": ...
+    def renew(self) -> Optional[float]: ...
+    def events(
+        self,
+        *,
+        to: Union[None, str, "os.PathLike[str]", Callable[[Dict[str, Any]], Any]] = None,
+    ) -> Subscription:
+        """The session's own events (`authorization_expiring`, `reauthorized`,
+        `authorization_refused`, `timed_out`, `fault`, `closed`...); the subscription's `kind`
+        is `"session"`."""
+    def changes_since(
+        self, dataspace: str, since: int, *, types: Optional[List[str]] = None
+    ) -> Changes: ...
+    def prefetch(self, uris: List[str], *, arrays: bool = True) -> Prefetch:
+        """Objects, what they reference and their arrays' metadata in one request; REST only."""
     def subscribe(
         self,
         uri: str,
@@ -271,6 +380,7 @@ class Session:
         types: Optional[List[str]] = None,
         edges: bool = False,
         count: bool = False,
+        active_status: Optional[str] = None,
     ) -> Resources: ...
     def get_object(self, uri: str) -> Tuple[Dict[str, Any], List[str]]:
         """`(object, notes)`: `notes` what the tolerant reading assumed, empty when nothing."""
@@ -297,6 +407,9 @@ class Session:
         reconnect_pause: Optional[float] = None,
         resume_session: bool = False,
         strip_obj_prefix_fallback: bool = False,
+        expected: Optional[Dict[str, int]] = None,
+        overwrite: bool = False,
+        progress: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> PushReport: ...
     def push_epc(
         self,
@@ -317,6 +430,9 @@ class Session:
         reconnect_pause: Optional[float] = None,
         resume_session: bool = False,
         strip_obj_prefix_fallback: bool = False,
+        expected: Optional[Dict[str, int]] = None,
+        overwrite: bool = False,
+        progress: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> PushReport: ...
     def reauthorize(self, token: str) -> None: ...
     def array_metadata(
@@ -329,6 +445,7 @@ class Session:
         *,
         start: Optional[List[int]] = None,
         count: Optional[List[int]] = None,
+        progress: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> Tuple["np.ndarray[Any, Any]", List[int]]: ...
     def put_arrays(
         self,
@@ -336,6 +453,7 @@ class Session:
         arrays: Dict[str, "np.ndarray[Any, Any]"],
         *,
         one_by_one: bool = False,
+        progress: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> Tuple[List[str], Dict[str, Failure]]:
         """`(done, errors)`, keyed by the array's path in the resource."""
     def declare_array(
@@ -409,9 +527,88 @@ class Session:
         overwrite: bool = False,
         retries: int = 3,
     ) -> DownloadReport: ...
+    def parts_metadata(
+        self, uris: List[str]
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Failure]]: ...
+    def growing_headers(
+        self, uris: List[str], *, format: str = "xml"
+    ) -> Tuple[Dict[str, GrowingHeader], Dict[str, Failure]]: ...
+    def put_growing_headers(
+        self, headers: List[Dict[str, Any]]
+    ) -> Tuple[List[str], Dict[str, Failure]]: ...
+    def get_parts(
+        self, uri: str, uids: List[str], *, format: str = "xml"
+    ) -> Tuple[Dict[str, bytes], Dict[str, Failure]]: ...
+    def get_parts_by_range(
+        self,
+        uri: str,
+        interval: Union[Dict[str, Any], str],
+        *,
+        overlapping: bool = False,
+        format: str = "xml",
+    ) -> Tuple[Dict[str, bytes], Optional[Failure]]:
+        """The parts, and the failure that cut the answer short (then the range is not whole)."""
+    def put_parts(
+        self, uri: str, parts: Dict[str, Union[bytes, str]], *, format: str = "xml"
+    ) -> Tuple[List[str], Dict[str, Failure]]: ...
+    def delete_parts(self, uri: str, uids: List[str]) -> Tuple[List[str], Dict[str, Failure]]: ...
+    def replace_parts_by_range(
+        self,
+        uri: str,
+        interval: Union[Dict[str, Any], str],
+        parts: Optional[Dict[str, Union[bytes, str]]] = None,
+        *,
+        overlapping: bool = False,
+        format: str = "xml",
+    ) -> None: ...
+    def parts_changes(
+        self, uris: List[str], since: int, *, latest_only: bool = False
+    ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Failure]]:
+        """`since` is UTC microseconds."""
+    def write_parts(
+        self,
+        uri: str,
+        parts: Iterable[Union[None, Tuple[str, Union[bytes, str]], Dict[str, Any]]],
+        *,
+        format: str = "xml",
+        batch_size: int = 1,
+        batch_wait: float = 0.0,
+        period: float = 0.0,
+        idle_timeout: Optional[float] = None,
+        max_parts: Optional[int] = None,
+        max_duration: Optional[float] = None,
+        poll: float = 0.2,
+        keep_going: bool = False,
+        journal: Union[None, str, "os.PathLike[str]"] = None,
+        resume: bool = False,
+    ) -> GrowingWriteReport: ...
+    def write_rows(
+        self,
+        uri: str,
+        lines: Iterable[Optional[str]],
+        *,
+        rows: str = "jsonl",
+        parts: str = "xml",
+        md_uom: str = "m",
+        angle_uom: str = "dega",
+        station_type: str = "MD INCL and AZI",
+        end_line: Optional[str] = None,
+        created_at: Optional[int] = None,
+        format: str = "xml",
+        batch_size: int = 1,
+        batch_wait: float = 0.0,
+        period: float = 0.0,
+        idle_timeout: Optional[float] = None,
+        max_parts: Optional[int] = None,
+        max_duration: Optional[float] = None,
+        poll: float = 0.2,
+        keep_going: bool = False,
+        journal: Union[None, str, "os.PathLike[str]"] = None,
+        resume: bool = False,
+    ) -> GrowingWriteReport: ...
 
 def connect(
-    url: str,
+    url: Optional[str] = None,
     token: Optional[str] = None,
     *,
     partition: Optional[str] = None,
@@ -420,7 +617,7 @@ def connect(
     types: Optional[List[str]] = None,
     keepalive: Optional[int] = None,
     at_once: Optional[int] = None,
-    rest: bool = False,
+    rest: Optional[bool] = None,
     user: Optional[str] = None,
     password: Optional[str] = None,
     token_url: Optional[str] = None,
@@ -429,7 +626,27 @@ def connect(
     client_id: Optional[str] = None,
     client_secret: Optional[str] = None,
     oauth_scope: Optional[str] = None,
+    headers: Optional[Dict[str, str]] = None,
+    token_source: Optional[Callable[[Optional[str]], Union[str, Tuple[str, Optional[float]]]]] = None,
+    server: Optional[str] = None,
+    confirm: Optional[str] = None,
 ) -> Session: ...
+def probe(
+    url: str,
+    token: Optional[str] = None,
+    *,
+    partition: Optional[str] = None,
+    insecure: bool = False,
+    user: Optional[str] = None,
+    password: Optional[str] = None,
+    token_url: Optional[str] = None,
+    azure_tenant: Optional[str] = None,
+    cognito_region: Optional[str] = None,
+    client_id: Optional[str] = None,
+    client_secret: Optional[str] = None,
+    oauth_scope: Optional[str] = None,
+    headers: Optional[Dict[str, str]] = None,
+) -> ServerInfo: ...
 def uri(dataspace: str, qualified_type: str, uuid: str, *, version: Optional[str] = None) -> str: ...
 def plan_push(
     path: str,
@@ -443,3 +660,4 @@ def plan_push(
     skip_present: bool = False,
     journal: Union[None, str, "os.PathLike[str]"] = None,
 ) -> PushPlan: ...
+def md_interval(min: float, max: float, uom: str, depth_datum: str = "") -> Dict[str, Any]: ...

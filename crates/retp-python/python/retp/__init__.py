@@ -17,7 +17,7 @@ Objects cross as dictionaries (the EnergyML JSON encoding, every node carrying
 its `$type`); arrays cross as numpy arrays.
 """
 
-from ._core import connect, plan_push, uri
+from ._core import connect, md_interval, plan_push, probe, uri
 from .errors import (
     AnswerRefused,
     AuthorizationNeeded,
@@ -52,6 +52,8 @@ __all__ = [
     "Transaction",
     "Unsupported",
     "connect",
+    "md_interval",
     "plan_push",
+    "probe",
     "uri",
 ]

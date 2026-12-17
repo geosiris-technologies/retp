@@ -1659,6 +1659,7 @@ dependencies = [
  "numpy",
  "pyo3",
  "retp-avro",
+ "retp-catalog",
  "retp-client",
  "retp-proto",
  "retp-types",

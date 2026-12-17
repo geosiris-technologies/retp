@@ -669,6 +669,85 @@ not read as a `ChannelRangeInfo` raises `ValueError` naming it.
 Subscribing to channels, and ChannelStreaming, are under
 [Live subscriptions](#live-subscriptions-channels-streaming-parts).
 
+## Growing objects
+
+A growing data object (a WITSML trajectory, a wellbore geometry) is read and written one
+part at a time: GrowingObject, protocol 6. The session needs `writing=True` for the
+requests that write.
+
+```python
+interval = retp.md_interval(1000.0, 4000.0, "ft")          # both ends included
+
+found, errors = session.parts_metadata([growing_uri])       # index kind, unit, interval
+parts, cut = session.get_parts_by_range(growing_uri, interval)
+if cut:                                                     # the store stopped early
+    print("not the whole range:", cut["message"])
+for uid, data in parts.items():                             # uid -> bytes, in arrival order
+    print(uid, len(data))
+
+written, errors = session.put_parts(growing_uri, {"s1": b"<TrajectoryStation uid='s1'>...</TrajectoryStation>"})
+deleted, errors = session.delete_parts(growing_uri, ["s1"])
+session.replace_parts_by_range(growing_uri, interval, {"s2": new_xml})   # atomic
+```
+
+- `parts_metadata`, `growing_headers`, `get_parts`, `parts_changes` answer
+  `(found, errors)` like `delete_objects`: `found` maps a URI (or a uid) to what the store
+  said, `errors` maps the ones it did not take to `{"kind", "code", "message"}`. A
+  `PartsMetadataInfo` or a `ChangeResponseInfo` is a dictionary in the ETP Avro JSON encoding
+  (as channels are); a header is `{"uri", "format", "data", "resource"}`. `parts_changes`
+  takes `since` in UTC microseconds, as the store states times, and an append at the end of
+  the index makes no annotation: compare the end in `parts_metadata` too.
+- An interval is a dictionary in the ETP Avro JSON encoding of an `IndexInterval`, which
+  `retp.md_interval(min, max, uom, depth_datum="")` makes for measured depths.
+- `get_parts_by_range` returns `(parts, ended_by)`. A store that answers more than its
+  `MaxResponseCount` stops with an error after the parts it sent: the parts are real and the
+  range is **not whole**, so the error is returned, not dropped. `overlapping=True` also brings
+  a part that only overlaps the interval.
+- `put_growing_headers([{"uri": ..., "data": xml, "name": ..., "format": "xml"}])` creates
+  the object (without parts) or replaces its header; a store that holds it already refuses a
+  header that carries parts (`EUPDATEGROWINGOBJECT_DENIED`, code 23).
+- `put_parts` is an upsert, one message. `replace_parts_by_range` deletes the range and puts
+  the parts in its place, all or nothing: a refusal raises `ServerError`, and nothing changed.
+- A part's data is `bytes` or `str` (UTF-8) in a format the session agreed (`format="xml"`);
+  the same uid twice, or a format not agreed, is refused before anything leaves.
+
+### Writing continuously
+
+```python
+def stations():
+    for md in range(1000, 1100, 10):
+        yield {"uid": f"md-{md}", "data": station_xml(md), "index": float(md)}
+
+report = session.write_parts(growing_uri, stations(), batch_size=10, period=0.5,
+                             journal="sent.jsonl")
+if not report["complete"]:
+    print(report["stopped"], report["detail"], report["refusal"])
+```
+
+`write_parts` is the library's `GrowingWriter`: it takes the parts an iterable gives (`{"uid",
+"data", "index"?}` or `(uid, data)`; `None` means nothing yet, and the writer listens and asks
+again), sends them in batches (`batch_size` parts at most, `batch_wait` seconds for a batch
+that is not full, `period` seconds between two messages) and stops when the iterable ends
+or a bound is reached (`idle_timeout`, `max_parts`, `max_duration`, in seconds). The header
+must exist first (`put_growing_headers`). It returns `{"sent", "acknowledged", "refused",
+"skipped", "batches", "stopped", "detail", "refusal", "complete"}`; `stopped` is one of
+`source_ended`, `idle_timeout`, `max_parts`, `max_duration`, `refused`, `failed`. **Check
+`complete`**: it is true only when the write stopped cleanly and no part was refused (with
+`keep_going=True` a run can end cleanly after refusals). By default the writer stops at the
+first refused part, and `refusal` names it with the store's answer. A write that stops is a
+report, never an exception, so that the count of parts sent is not lost; an iterable that
+raises ends the write as `failed` with its words in `detail`.
+
+`journal` records each part sent and its answer (JSON Lines); with `resume=True` the parts
+it records as acknowledged are left out and the journal is added to. The session is held for
+the whole run: another thread gets `SessionBusy`.
+
+`write_rows(uri, lines, rows="jsonl" | "csv", parts="xml" | "trajectory-station", ...)` is the
+same over rows of text (the lines an iterable gives), parsed as `retp etp put-parts` parses
+them: rows that carry the part's XML, or the numbers of a WITSML 2.1 trajectory station
+(`md`, `incl`, `azi`) from which the library builds it, with `md_uom`, `angle_uom`,
+`station_type`. A row that is not a part ends the write as `failed`, naming its line.
+
 ## Failures
 
 All exceptions derive from `retp.RetpError`, apart from `ValueError` for a wrong
@@ -683,7 +762,7 @@ argument.
 | `OutcomeUnknown` | the connection fell while a request was out (a `ConnectionLost`) | check before retrying a write |
 | `NotSent` | not sent: the library would see the server refuse it | fix the request; the session is untouched |
 | `SessionBusy` | not sent: another thread is using the session (a `NotSent`) | one session per thread, or wait |
-| `ServerError` | the server answered with an error (`.code`, when it sent one) | depends on the code |
+| `ServerError` | the server answered with an error (`.code`, `.name`, `.description`; `None` when it sent none or the specification defines none) | depends on the code |
 | `TimedOut` | no answer in time | retry or give up |
 | `AnswerRefused` | the answer could not be taken | report it |
 | `LocalError` | an object or a package could not be read or written locally | fix the data |
@@ -777,6 +856,125 @@ For these three `Subscription.id` is `None` (channels, streaming) or the
 subscription's uuid (parts), and `Subscription.uri` is `None` for channels and
 streaming. A REST session sends nothing unasked: each raises `Unsupported`.
 
+## What the session agreed, and what a server announces
+
+```python
+info = session.negotiated
+info["server_application"], info["max_message"]
+for protocol in info["protocols"]:
+    print(protocol["protocol"], protocol["name"], protocol["role"], protocol["version"])
+
+server = retp.probe("wss://etp.example.org/", token=token)     # no session, one HTTP request
+server["application_name"], server["data_objects"]
+```
+
+`Session.negotiated` is what the handshake settled (`Remote::negotiated`): the protocols and the
+role **this client** plays in each, the data object types, formats and compression, the
+`max_message` (the smaller of the two ends'), the server's capabilities, what it sent that this
+build does not know (`ignored`) and what it said against the specification and was taken as meant
+(`deviations`). Over REST it is what the client serves, and `session_id` is `None`.
+
+`retp.probe(url, ...)` reads the capabilities document a server serves before any session
+(ETP v1.2 section 4.3.1) with the keywords of `connect` for the request (`token`, `headers`,
+`partition`, `insecure`, the logins). A failed request is `SessionRefused`, a body that is not the
+document `AnswerRefused`, a URL that is not an ETP WebSocket's `ValueError`.
+
+## Headers, error codes, conflicts, progress
+
+```python
+session = retp.connect(url, token=token, headers={"x-routing-key": "blue"})
+
+try:
+    session.get_object(uri)
+except retp.ServerError as error:
+    print(error.code, error.name, error.description)    # 11 ENOT_FOUND No such resource...
+```
+
+`headers=` are sent with the opening request (and every REST request). A header that is malformed
+or that the client sets itself is refused by name; the value of a sensitive one is never shown.
+`ServerError.code`, `.name` and `.description` are always there (`None` when the server sent no
+code, or one the specification does not define); an entry of an `errors` dictionary has the same
+`name` and `description` keys.
+
+```python
+known = {r["uri"]: r["store_last_write"] for r in session.resources("demo")["resources"]}
+report = session.put_objects("demo", objects, expected=known)   # refuses what changed since
+report["conflicts"]        # [{"uri", "taken", "store"}], "store" None if deleted since
+session.put_objects("demo", objects, expected=known, overwrite=True)   # send them anyway
+
+changes = session.changes_since("demo", last_seen)
+changes["written"], changes["deleted"]       # resources; {"uri", "deleted_time", ...}
+```
+
+`expected` maps a URI to the `store_last_write` the caller knew; an object the store changed
+since is a conflict, and a push with a conflict and no `overwrite=True` writes nothing.
+`overwrite` needs `expected`. `changes_since(dataspace, since, *, types=None)` is strictly after
+`since` (microseconds, the store's clock).
+
+```python
+def show(event):
+    print(event)          # {"event": "sent", "island": 0, "of": 3}
+
+session.push_epc("in.epc", "demo", progress=show)
+session.read_array(uri, "/values", progress=show)       # planned, read
+session.put_arrays(uri, arrays, progress=show)          # planned, written
+```
+
+A push tells `planned` (`islands`, `objects`), `sent` (`island`, `of`), `split` (`island`,
+`into`) and `setback` (`message`); an array tells `planned` (`path`, `blocks`, `bytes`), `read`
+(`done`, `total`) and `written` (`path`, `done`, `of`). The callable runs with the GIL held for the
+call; **one that raises is printed and not called again, and the operation goes on**.
+
+`Session.resources(..., active_status="active" | "inactive")` filters on the status, and every
+resource carries `alternate_uris`, `active_status`, `custom_data` and `notes`. Over REST,
+`Session.prefetch(uris, arrays=True)` brings objects, what they reference and their arrays'
+metadata in one request (`objects`, `arrays`, `without_json`, `missing`); any other session
+refuses by name.
+
+## Token sources and the session's own events
+
+```python
+def token_source(ask):
+    # ask is None when a token is wanted, "refused" after the server refused the last one
+    if ask == "refused":
+        invalidate_cache()
+    token, lifetime = fetch_token()
+    return token, lifetime            # or just the token; raise to give up
+
+session = retp.connect(url, token_source=token_source)
+
+with session.events() as events:     # "authorization_expiring", "reauthorized", "closed", ...
+    for event in events:
+        if event["event"] == "authorization_expiring":
+            session.renew()           # asks token_source, sends an Authorize
+```
+
+`token_source` replaces `token` and the other logins (giving both is refused). The library asks it
+when the session opens, at each REST request, and when `Session.renew()` is called; the callable
+runs on the thread that needs the token. `renew()` returns how long the accepted token lasts, in
+seconds, when the callable said. **When to renew is the caller's**: the library does not decide
+it. A session opened without a source refuses `renew()`; one that was reopened by a push's
+`reconnect` keeps its source.
+
+`Session.events(*, to=None)` delivers the session's own events as a subscription's arrivals are
+(`to` a path or a callable, or iterate); its `kind` is `"session"`. Nothing is sent to the server.
+A token that is wrong raises nothing here: it is not in any message, log or exception.
+
+## A server by name
+
+```python
+session = retp.connect(server="staging")                          # the command line's catalogue
+session = retp.connect(server="prod", writing=True, confirm="prod")
+```
+
+`server=` opens an entry of the catalogue `retp` the command line keeps (one file per server, the
+secrets by reference to an environment variable or a file; none is in the entry). The entry holds
+the URL and the login: `url`, `token`, `token_source` and the login keywords are refused with it.
+`rest=None` is the entry's transport. A server marked `protected` takes `writing=True` only when
+`confirm` is its own name (the command line asks at a terminal). A secret reaches the Rust client
+and nowhere else; a catalogue or a secret that cannot be read is a `LocalError`. An entry that names
+an offer file is `Unsupported`: that is the command line's.
+
 ## What is not there yet
 
 Each of these waits for the Rust library first; the crate's `DESIGN.md`
@@ -785,11 +983,9 @@ Each of these waits for the Rust library first; the crate's `DESIGN.md`
 - string arrays from numpy (the convention is to fix in Rust for both bridges);
 - the producer side of ChannelDataLoad (Rust has no `open_channels` yet).
 
-Listening to the session's own events (the server's warning that the token is
-expiring among them) is not bridged yet: `Session.subscribe` carries store
-notifications only, so a Python caller renews on its own clock
-(`session.reauthorize`). Nor is a credential source that the library calls
-when it renews: the Rust library has both (see [Library usage](client.md)).
+Two things of the Rust side are left out on purpose: the library's logging (`tracing`/`log`) is
+not forwarded to Python's `logging` (it would need a new direct dependency, which waits for the
+maintainers), and several threads on one session are still refused by name (`SessionBusy`).
 
 ## Migrating
 

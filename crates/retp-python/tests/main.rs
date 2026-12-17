@@ -12,14 +12,18 @@
 mod arrays_put;
 mod connect;
 mod errors;
+mod growing;
 mod lifecycle;
+mod named;
 mod operations;
 mod packages;
 mod push;
 mod scope;
 mod stage;
 mod streams;
+mod tokens;
 mod uris;
+mod wave3_session;
 
 #[cfg(feature = "live-server")]
 mod live;

@@ -10,7 +10,7 @@
     +-- NotSent              the request was not sent; the session is untouched
     |   +-- SessionBusy      another thread is using the session: one request
     |                        at a time per session
-    +-- ServerError          the server answered with an error (`.code`)
+    +-- ServerError          the server answered with an error (`.code`, `.name`, `.description`)
     +-- TimedOut             no answer in time
     +-- AnswerRefused        the answer arrived and could not be taken
     +-- LocalError           an object or a package could not be read or written

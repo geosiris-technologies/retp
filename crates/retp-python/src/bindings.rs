@@ -9,8 +9,9 @@
 //! this file through an installed wheel, with no server.
 
 use numpy::{IntoPyArray, PyReadonlyArrayDyn};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use energyml_etp_store::pack::{Packed, Saved, Wanted};
 use energyml_storage::array::ArrayValues as StoredValues;
@@ -18,18 +19,22 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
-use retp_client::Transaction;
 use retp_client::arrays::Decoded;
 use retp_client::login::Choice;
 use retp_client::notifications::uuid_text;
 use retp_client::resume::Came;
+use retp_client::{CredentialSource, Transaction};
 
+use crate::describe::{NegotiatedInfo, ProtocolRow, ServerInfo, Values, code_name};
 use crate::lifecycle::{exit_outcome, lock_session, needs_live};
+use crate::named::{NamedCall, open_named};
 use crate::session::{
-    ArrayInfos, ArrayRead, ArrayToPut, ChannelRecords, ConnectOptions, CustomValue, DataspaceRow,
-    DownloadSummary, Failure, IslandRow, Kind, Objects, Outcomes, PushChoices, PushPlan, PushReport,
-    PutValues, Resources, Session, SupportedTypeRow, parse_split, pause_of, plan_epc,
+    ArrayEvent, ArrayInfos, ArrayRead, ArrayToPut, ChangesRow, ChannelRecords, ConnectOptions, CustomValue,
+    DataspaceRow, DownloadSummary, Failure, IslandRow, Kind, Objects, Outcomes, PrefetchRow, PushChoices,
+    PushEvent, PushPlan, PushReport, PutValues, ResourceRow, Resources, Session, SupportedTypeRow,
+    parse_active_status, parse_split, pause_of, plan_epc,
 };
+use crate::tokens::{Ask, FnSource, Given, lasts_of};
 use energyml_etp_store::push::{Cause, Diagnosis};
 
 // The exception tree. One class per thing a caller does differently (see
@@ -126,20 +131,32 @@ pub(crate) fn failed(failure: Failure) -> PyErr {
         Kind::Local => LocalError::new_err(message),
         Kind::Other => RetpError::new_err(message),
     };
-    if let Some(code) = code {
+    // A `ServerError` always has `code`, `name` and `description` (each `None` when the server
+    // gave no code, or one the specification does not define): an attribute that is sometimes
+    // missing is a trap. What the code is called is the library's (`EtpError::from_code`).
+    if code.is_some() || kind == Kind::Server {
+        let named = code.and_then(code_name);
         Python::attach(|py| {
-            let _ = error.value(py).setattr("code", code);
+            let value = error.value(py);
+            let _ = value.setattr("code", code);
+            let _ = value.setattr("name", named.map(|(name, _)| name));
+            let _ = value.setattr("description", named.map(|(_, description)| description));
         });
     }
     error
 }
 
-/// `{"kind": "ServerError", "code": 11, "message": "..."}`: `kind` the name of the exception
-/// class the same failure raises from a singular call (`Kind::exception_name`).
-fn failure_into_py<'py>(py: Python<'py>, failure: &Failure) -> PyResult<Bound<'py, PyDict>> {
+/// `{"kind": "ServerError", "code": 11, "name": "ENOT_FOUND", "description": "...", "message":
+/// "..."}`: `kind` the name of the exception class the same failure raises from a singular call
+/// (`Kind::exception_name`); `name` and `description` what the ETP specification calls `code`
+/// (`None` when there is no code, or none the specification defines).
+pub(crate) fn failure_into_py<'py>(py: Python<'py>, failure: &Failure) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
+    let named = failure.code.and_then(code_name);
     out.set_item("kind", failure.kind.exception_name())?;
     out.set_item("code", failure.code)?;
+    out.set_item("name", named.map(|(name, _)| name))?;
+    out.set_item("description", named.map(|(_, description)| description))?;
     out.set_item("message", &failure.message)?;
     Ok(out)
 }
@@ -147,7 +164,7 @@ fn failure_into_py<'py>(py: Python<'py>, failure: &Failure) -> PyResult<Bound<'p
 /// An EnergyML JSON text becomes a dictionary through Python's own `json`:
 /// rebuilding it key by key through pyo3 would be a second implementation of
 /// the conversion (`energyml-rust`'s bridge does the same).
-fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+pub(crate) fn loads<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
     py.import("json")?.call_method1("loads", (text,))
 }
 
@@ -174,19 +191,39 @@ fn dataspace_into_py<'py>(py: Python<'py>, one: &DataspaceRow) -> PyResult<Bound
     Ok(out)
 }
 
+/// A listed resource as a dictionary: `{"uri", "name", "source_count", "target_count",
+/// "last_changed", "store_last_write", "store_created", "alternate_uris", "active_status",
+/// "custom_data", "notes"}`.
+fn resource_into_py<'py>(py: Python<'py>, one: &ResourceRow) -> PyResult<Bound<'py, PyDict>> {
+    let row = PyDict::new(py);
+    row.set_item("uri", &one.uri)?;
+    row.set_item("name", &one.name)?;
+    row.set_item("source_count", one.source_count)?;
+    row.set_item("target_count", one.target_count)?;
+    row.set_item("last_changed", one.last_changed)?;
+    row.set_item("store_last_write", one.store_last_write)?;
+    row.set_item("store_created", one.store_created)?;
+    row.set_item("alternate_uris", &one.alternate_uris)?;
+    row.set_item("active_status", one.active_status)?;
+    row.set_item("custom_data", json_rows_into_py(py, &one.custom_data)?)?;
+    row.set_item("notes", &one.notes)?;
+    Ok(row)
+}
+
+/// `(key, JSON text)` rows as a dictionary, each value parsed by Python's own `json`.
+fn json_rows_into_py<'py>(py: Python<'py>, rows: &[(String, String)]) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    for (key, json) in rows {
+        out.set_item(key, loads(py, json)?)?;
+    }
+    Ok(out)
+}
+
 fn resources_into_py<'py>(py: Python<'py>, listed: &Resources) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     let resources = PyList::empty(py);
     for one in &listed.resources {
-        let row = PyDict::new(py);
-        row.set_item("uri", &one.uri)?;
-        row.set_item("name", &one.name)?;
-        row.set_item("source_count", one.source_count)?;
-        row.set_item("target_count", one.target_count)?;
-        row.set_item("last_changed", one.last_changed)?;
-        row.set_item("store_last_write", one.store_last_write)?;
-        row.set_item("store_created", one.store_created)?;
-        resources.append(row)?;
+        resources.append(resource_into_py(py, one)?)?;
     }
     let edges = PyList::empty(py);
     for edge in &listed.edges {
@@ -344,6 +381,15 @@ fn report_into_py<'py>(py: Python<'py>, report: &PushReport) -> PyResult<Bound<'
         row.set_item("message", message)?;
         warnings.append(row)?;
     }
+    let conflicts = PyList::empty(py);
+    for conflict in &report.conflicts {
+        let row = PyDict::new(py);
+        row.set_item("uri", &conflict.uri)?;
+        row.set_item("taken", conflict.taken)?;
+        row.set_item("store", conflict.store)?;
+        conflicts.append(row)?;
+    }
+    out.set_item("conflicts", conflicts)?;
     out.set_item("warnings", warnings)?;
     Ok(out)
 }
@@ -473,7 +519,10 @@ fn download_into_py<'py>(py: Python<'py>, report: &DownloadSummary) -> PyResult<
 }
 
 /// `{uri: failure}` for the URIs of a plural call that did not go through.
-fn errors_into_py<'py>(py: Python<'py>, failed: &[(String, Failure)]) -> PyResult<Bound<'py, PyDict>> {
+pub(crate) fn errors_into_py<'py>(
+    py: Python<'py>,
+    failed: &[(String, Failure)],
+) -> PyResult<Bound<'py, PyDict>> {
     let errors = PyDict::new(py);
     for (uri, failure) in failed {
         errors.set_item(uri, failure_into_py(py, failure)?)?;
@@ -629,6 +678,16 @@ impl PySession {
         lock_session(&self.inner, true)
     }
 
+    /// Run `f` on the session, taken as `session()` takes it (GrowingObject's bodies are in
+    /// `growing_py.rs`).
+    pub(crate) fn with_session<R>(
+        &self,
+        f: impl FnOnce(&mut Session) -> Result<R, Failure>,
+    ) -> Result<R, Failure> {
+        let mut guard = self.session()?;
+        f(&mut guard)
+    }
+
     /// Run `f` on the live session; refused by name on any other (REST).
     /// `what` names the caller in the refusal.
     pub(crate) fn with_live<R>(
@@ -690,6 +749,73 @@ impl PySession {
         py.detach(|| self.session()?.ping()).map_err(failed)
     }
 
+    /// What the session agreed with the server (`Remote::negotiated`): the protocols and the role
+    /// this client plays in each, the data object types and formats, the compression, the largest
+    /// message, the capabilities. A dictionary; over REST, what the client serves, with no
+    /// `session_id`.
+    #[getter]
+    fn negotiated<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let info = py.detach(|| self.session()?.negotiated()).map_err(failed)?;
+        negotiated_into_py(py, &info)
+    }
+
+    /// Renew the authorization from the token source the session was opened with
+    /// (`connect(token_source=...)`): the source is asked for a token, on this thread, and sent as
+    /// an `Authorize`. Returns how long the accepted token lasts, in seconds from now, when the
+    /// source said; `None` otherwise. **When to renew is the caller's**: watch `events()` for
+    /// `authorization_expiring`.
+    fn renew(&self, py: Python<'_>) -> PyResult<Option<f64>> {
+        py.detach(|| self.session()?.renew()).map_err(failed)
+    }
+
+    /// Listen to the session's own events - `authorization_expiring`, `reauthorized`,
+    /// `authorization_refused`, `timed_out`, `fault`, `closed` - as a subscription's arrivals are
+    /// delivered: to `to` (a path, a callable) or by iterating the returned subscription, whose
+    /// `kind` is `"session"`. Nothing is sent to the server.
+    #[pyo3(signature = (*, to = None))]
+    fn events(
+        slf: Py<Self>,
+        py: Python<'_>,
+        to: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<crate::notifications::PySubscription> {
+        crate::notifications::session_events(py, &slf, to)
+    }
+
+    /// What changed in a dataspace since `since` (a store time in microseconds, the
+    /// `store_last_write` of the last thing seen): `{"written": [resources], "deleted": [{"uri",
+    /// "deleted_time", "custom_data", "notes"}]}`. Strictly after `since`.
+    #[pyo3(signature = (dataspace, since, *, types = None))]
+    fn changes_since<'py>(
+        &self,
+        py: Python<'py>,
+        dataspace: &str,
+        since: i64,
+        types: Option<Vec<String>>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let types = types.unwrap_or_default();
+        let changes = py
+            .detach(|| self.session()?.changes_since(dataspace, since, &types))
+            .map_err(failed)?;
+        changes_into_py(py, &changes)
+    }
+
+    /// Objects, the ones they reference and their arrays' metadata in one request (the Reservoir
+    /// DDMS REST API's prefetch; REST sessions only): `{"objects": {uri: object}, "arrays": {uri:
+    /// [array info]}, "without_json": {uri: xml}, "missing": [uri]}`. `arrays=False` leaves the
+    /// arrays out.
+    #[pyo3(signature = (uris, *, arrays = true))]
+    fn prefetch<'py>(
+        &self,
+        py: Python<'py>,
+        uris: Vec<String>,
+        arrays: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let found = py
+            .detach(|| self.session()?.prefetch(&uris, arrays))
+            .map_err(failed)?;
+        prefetch_into_py(py, &found)
+    }
+
     /// Subscribe to the changes of `uri` (StoreNotification). `to` is where they go as they
     /// arrive: a path (one JSON line each), a callable (called with a dict), or nothing - then
     /// iterate the returned subscription. Requests go on meanwhile.
@@ -748,7 +874,7 @@ impl PySession {
     ///
     /// `scope` is one of the five ETP names: self, sources, targets,
     /// sourcesOrSelf, targetsOrSelf.
-    #[pyo3(signature = (dataspace = "", *, depth = 1, scope = "targets", types = None, edges = false, count = false))]
+    #[pyo3(signature = (dataspace = "", *, depth = 1, scope = "targets", types = None, edges = false, count = false, active_status = None))]
     // The keyword arguments of one Python call, as ETP's GetResources has them: a
     // struct would make the Python side spell a builder for what is one call.
     #[allow(clippy::too_many_arguments)]
@@ -761,12 +887,14 @@ impl PySession {
         types: Option<Vec<String>>,
         edges: bool,
         count: bool,
+        active_status: Option<String>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let types = types.unwrap_or_default();
+        let active = parse_active_status(active_status.as_deref()).map_err(failed)?;
         let listed = py
             .detach(|| {
                 self.session()?
-                    .resources(dataspace, depth, scope, types, edges, count)
+                    .resources(dataspace, depth, scope, types, edges, count, active)
             })
             .map_err(failed)?;
         resources_into_py(py, &listed)
@@ -827,7 +955,7 @@ impl PySession {
     /// report as its `report` attribute) when the push did not go through in
     /// full. Needs a session opened with `writing=True`. The keywords are
     /// `push_epc`'s.
-    #[pyo3(signature = (dataspace, objects, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false))]
+    #[pyo3(signature = (dataspace, objects, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false, expected = None, overwrite = false, progress = None))]
     #[allow(clippy::too_many_arguments)]
     fn put_objects<'py>(
         &self,
@@ -848,6 +976,9 @@ impl PySession {
         reconnect_pause: Option<f64>,
         resume_session: bool,
         strip_obj_prefix_fallback: bool,
+        expected: Option<BTreeMap<String, i64>>,
+        overwrite: bool,
+        progress: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let texts = objects
             .iter()
@@ -868,9 +999,15 @@ impl PySession {
             reconnect,
             reconnect_pause: pause_of(reconnect_pause).map_err(failed)?,
             resume_session,
+            expected,
+            overwrite,
         };
         let report = py
-            .detach(|| self.session()?.put_objects(dataspace, &texts, &choices))
+            .detach(|| {
+                let mut tell = Telling::new(progress.as_ref(), push_event_row);
+                self.session()?
+                    .put_objects_with(dataspace, &texts, &choices, &mut |event| tell.say(event))
+            })
             .map_err(failed)?;
         pushed(py, report)
     }
@@ -931,7 +1068,7 @@ impl PySession {
     /// `dangling` pairs leaving the stopped island: this side's deduction,
     /// empty when the server named them (`cause["named"]`). `plan_push` says beforehand which islands
     /// a push sends.
-    #[pyo3(signature = (path, dataspace, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false))]
+    #[pyo3(signature = (path, dataspace, *, objects_per_island = None, bytes_per_island = None, only = None, well_known = false, one_by_one = false, json = false, skip_present = false, journal = None, split = None, split_limit = None, reconnect = 0, reconnect_pause = None, resume_session = false, strip_obj_prefix_fallback = false, expected = None, overwrite = false, progress = None))]
     #[allow(clippy::too_many_arguments)]
     fn push_epc<'py>(
         &self,
@@ -952,6 +1089,9 @@ impl PySession {
         reconnect_pause: Option<f64>,
         resume_session: bool,
         strip_obj_prefix_fallback: bool,
+        expected: Option<BTreeMap<String, i64>>,
+        overwrite: bool,
+        progress: Option<Py<PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let choices = PushChoices {
             objects: objects_per_island,
@@ -968,9 +1108,15 @@ impl PySession {
             reconnect,
             reconnect_pause: pause_of(reconnect_pause).map_err(failed)?,
             resume_session,
+            expected,
+            overwrite,
         };
         let report = py
-            .detach(|| self.session()?.push_epc(path, dataspace, &choices))
+            .detach(|| {
+                let mut tell = Telling::new(progress.as_ref(), push_event_row);
+                self.session()?
+                    .push_epc_with(path, dataspace, &choices, &mut |event| tell.say(event))
+            })
             .map_err(failed)?;
         pushed(py, report)
     }
@@ -1019,7 +1165,7 @@ impl PySession {
     /// array's logical type, row-major (`values.reshape(dimensions)` is the
     /// caller's line). With `start` and `count` (one entry per dimension), only
     /// that block - ETP's subarray.
-    #[pyo3(signature = (uri, path, *, start = None, count = None))]
+    #[pyo3(signature = (uri, path, *, start = None, count = None, progress = None))]
     fn read_array(
         &self,
         py: Python<'_>,
@@ -1027,6 +1173,7 @@ impl PySession {
         path: &str,
         start: Option<Vec<u64>>,
         count: Option<Vec<u64>>,
+        progress: Option<Py<PyAny>>,
     ) -> PyResult<(Py<PyAny>, Vec<u64>)> {
         let region = match (start, count) {
             (Some(start), Some(count)) => Some((start, count)),
@@ -1034,7 +1181,11 @@ impl PySession {
             _ => return Err(PyValueError::new_err("give both start and count, or neither")),
         };
         let ArrayRead { dimensions, values } = py
-            .detach(|| self.session()?.read_array(uri, path, region))
+            .detach(|| {
+                let mut tell = Telling::new(progress.as_ref(), array_event_row);
+                self.session()?
+                    .read_array_with(uri, path, region, &mut |event| tell.say(event))
+            })
             .map_err(failed)?;
         Ok((values_into_py(py, values)?, dimensions))
     }
@@ -1046,13 +1197,14 @@ impl PySession {
     /// never leaves). An array too big for one message is declared and sent block by block, by the
     /// library; `one_by_one` sends each in its own message. Needs a session opened with
     /// `writing=True`.
-    #[pyo3(signature = (uri, arrays, *, one_by_one = false))]
+    #[pyo3(signature = (uri, arrays, *, one_by_one = false, progress = None))]
     fn put_arrays<'py>(
         &self,
         py: Python<'py>,
         uri: &str,
         arrays: &Bound<'py, PyDict>,
         one_by_one: bool,
+        progress: Option<Py<PyAny>>,
     ) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
         let mut items = Vec::with_capacity(arrays.len());
         for (path, values) in arrays.iter() {
@@ -1064,7 +1216,11 @@ impl PySession {
             });
         }
         let outcomes = py
-            .detach(|| self.session()?.put_arrays(uri, items, one_by_one))
+            .detach(|| {
+                let mut tell = Telling::new(progress.as_ref(), array_event_row);
+                self.session()?
+                    .put_arrays_with(uri, items, one_by_one, &mut |event| tell.say(event))
+            })
             .map_err(failed)?;
         let done = outcomes.done.iter().map(|(path, ())| path.clone()).collect();
         Ok((done, errors_into_py(py, &outcomes.failed)?))
@@ -1401,9 +1557,244 @@ impl PySession {
         packed_into_py(py, packed)
     }
 
+    // ---- GrowingObject (6): the bodies are in `growing_py.rs`, the rules in `growing.rs` ----
+
+    /// The index of the parts of each growing data object (`GetPartsMetadata`): `(found, errors)`,
+    /// `found` mapping a URI to its `PartsMetadataInfo` as a dictionary in the ETP Avro JSON
+    /// encoding (`uri`, `name`, `index`, `customData`).
+    fn parts_metadata<'py>(
+        &self,
+        py: Python<'py>,
+        uris: Vec<String>,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        crate::growing_py::parts_metadata(self, py, uris)
+    }
+
+    /// Each growing data object without its parts (`GetGrowingDataObjectsHeader`), in an agreed
+    /// `format`: `(found, errors)`, `found` mapping a URI to `{"uri", "format", "data": bytes,
+    /// "resource": dict}`.
+    #[pyo3(signature = (uris, *, format = "xml"))]
+    fn growing_headers<'py>(
+        &self,
+        py: Python<'py>,
+        uris: Vec<String>,
+        format: &str,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        crate::growing_py::growing_headers(self, py, uris, format)
+    }
+
+    /// Add growing data objects, or replace their whole header (`PutGrowingDataObjectsHeader`):
+    /// `headers` is a list of `{"uri", "data", "name"?, "format"?}` (`data` bytes or str, the
+    /// object **without parts**; `format` defaults to `xml`). Returns `(written, errors)`; a store
+    /// that holds the object already answers `EUPDATEGROWINGOBJECT_DENIED` (23) for a header that
+    /// carries parts. Needs `writing=True`.
+    fn put_growing_headers<'py>(
+        &self,
+        py: Python<'py>,
+        headers: Vec<Bound<'py, PyAny>>,
+    ) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
+        crate::growing_py::put_growing_headers(self, py, headers)
+    }
+
+    /// Parts of the growing data object at `uri`, by uid (`GetParts`): `(found, errors)`, `found`
+    /// mapping a uid to its bytes.
+    #[pyo3(signature = (uri, uids, *, format = "xml"))]
+    fn get_parts<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        uids: Vec<String>,
+        format: &str,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        crate::growing_py::get_parts(self, py, uri, uids, format)
+    }
+
+    /// The parts of the growing data object at `uri` within `interval` (`GetPartsByRange`), an
+    /// `IndexInterval` dictionary or JSON text (`retp.md_interval` makes one), in the order they
+    /// arrived: `(parts, ended_by)`. `ended_by` is None, or the failure that cut the answer short
+    /// (`ERESPONSECOUNT_EXCEEDED`, say): the parts are real and the range is **not** whole.
+    /// `overlapping` brings a part that only overlaps the interval.
+    #[pyo3(signature = (uri, interval, *, overlapping = false, format = "xml"))]
+    fn get_parts_by_range<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        interval: &Bound<'py, PyAny>,
+        overlapping: bool,
+        format: &str,
+    ) -> PyResult<(Bound<'py, PyDict>, Option<Bound<'py, PyDict>>)> {
+        crate::growing_py::get_parts_by_range(self, py, uri, interval, overlapping, format)
+    }
+
+    /// Add or replace parts of the growing data object at `uri` (`PutParts`, an upsert, one
+    /// message): `parts` is `{uid: bytes or str}`. Returns `(written, errors)`. Needs
+    /// `writing=True`.
+    #[pyo3(signature = (uri, parts, *, format = "xml"))]
+    fn put_parts<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        parts: &Bound<'py, PyAny>,
+        format: &str,
+    ) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
+        crate::growing_py::put_parts(self, py, uri, parts, format)
+    }
+
+    /// Delete parts of the growing data object at `uri`, by uid (`DeleteParts`): `(deleted,
+    /// errors)`. The object itself goes with `delete_objects`. Needs `writing=True`.
+    fn delete_parts<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        uids: Vec<String>,
+    ) -> PyResult<(Vec<String>, Bound<'py, PyDict>)> {
+        crate::growing_py::delete_parts(self, py, uri, uids)
+    }
+
+    /// Delete the parts within `interval` and put `parts` in their place, atomically
+    /// (`ReplacePartsByRange`): all of it or nothing, and a refusal raises `ServerError`. `parts`
+    /// empty or None deletes the range. Needs `writing=True`.
+    #[pyo3(signature = (uri, interval, parts = None, *, overlapping = false, format = "xml"))]
+    fn replace_parts_by_range<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        interval: &Bound<'py, PyAny>,
+        parts: Option<&Bound<'py, PyAny>>,
+        overlapping: bool,
+        format: &str,
+    ) -> PyResult<()> {
+        crate::growing_py::replace_parts_by_range(self, py, uri, interval, parts, overlapping, format)
+    }
+
+    /// The intervals of each growing data object that changed since `since` (UTC microseconds),
+    /// by URI (`GetChangeAnnotations`): `(found, errors)`, `found` mapping a URI to its
+    /// `ChangeResponseInfo` dictionary. An append at the end makes no annotation: compare the end
+    /// of `parts_metadata` as well.
+    #[pyo3(signature = (uris, since, *, latest_only = false))]
+    fn parts_changes<'py>(
+        &self,
+        py: Python<'py>,
+        uris: Vec<String>,
+        since: i64,
+        latest_only: bool,
+    ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+        crate::growing_py::parts_changes(self, py, uris, since, latest_only)
+    }
+
+    /// Write the parts an iterable gives to the growing data object at `uri`, in batches
+    /// (`GrowingWriter`), until the iterable ends or a bound is reached. Each item is `{"uid",
+    /// "data", "index"?}` or `(uid, data)`; `None` means nothing yet (the writer listens, then
+    /// asks again). The header must exist (`put_growing_headers`). Returns `{"sent",
+    /// "acknowledged", "refused", "skipped", "batches", "stopped", "detail", "refusal",
+    /// "complete"}`: check `complete`. `journal` records each part and its answer; with
+    /// `resume=True` the parts it records acknowledged are left out. Seconds are floats.
+    /// Needs `writing=True`.
+    #[pyo3(signature = (uri, parts, *, format = "xml", batch_size = 1, batch_wait = 0.0, period = 0.0, idle_timeout = None, max_parts = None, max_duration = None, poll = 0.2, keep_going = false, journal = None, resume = false))]
+    #[allow(clippy::too_many_arguments)]
+    fn write_parts<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        parts: &Bound<'py, PyAny>,
+        format: &str,
+        batch_size: usize,
+        batch_wait: f64,
+        period: f64,
+        idle_timeout: Option<f64>,
+        max_parts: Option<usize>,
+        max_duration: Option<f64>,
+        poll: f64,
+        keep_going: bool,
+        journal: Option<PathBuf>,
+        resume: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let choices = crate::growing_py::write_choices(
+            format,
+            batch_size,
+            batch_wait,
+            period,
+            idle_timeout,
+            max_parts,
+            max_duration,
+            poll,
+            keep_going,
+            journal_text(journal)?,
+            resume,
+        );
+        crate::growing_py::write_parts(self, py, uri, parts, choices)
+    }
+
+    /// Write rows (lines of text an iterable gives) as parts: `rows` is `"jsonl"` (one JSON object
+    /// per line, or one line of XML) or `"csv"` (the first line names the columns); `parts` is
+    /// `"xml"` (the row carries the part) or `"trajectory-station"` (the row carries `md`, `incl`,
+    /// `azi`, and the station's XML is built with `md_uom`, `angle_uom`, `station_type`).
+    /// `end_line` ends the source; `created_at` fixes the `Creation` of the stations (UTC
+    /// microseconds). The rest is `write_parts`'s, and so is the answer. Needs `writing=True`.
+    #[pyo3(signature = (uri, lines, *, rows = "jsonl", parts = "xml", md_uom = "m", angle_uom = "dega", station_type = "MD INCL and AZI", end_line = None, created_at = None, format = "xml", batch_size = 1, batch_wait = 0.0, period = 0.0, idle_timeout = None, max_parts = None, max_duration = None, poll = 0.2, keep_going = false, journal = None, resume = false))]
+    #[allow(clippy::too_many_arguments)]
+    fn write_rows<'py>(
+        &self,
+        py: Python<'py>,
+        uri: &str,
+        lines: &Bound<'py, PyAny>,
+        rows: &str,
+        parts: &str,
+        md_uom: &str,
+        angle_uom: &str,
+        station_type: &str,
+        end_line: Option<String>,
+        created_at: Option<i64>,
+        format: &str,
+        batch_size: usize,
+        batch_wait: f64,
+        period: f64,
+        idle_timeout: Option<f64>,
+        max_parts: Option<usize>,
+        max_duration: Option<f64>,
+        poll: f64,
+        keep_going: bool,
+        journal: Option<PathBuf>,
+        resume: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let choices = crate::growing_py::write_choices(
+            format,
+            batch_size,
+            batch_wait,
+            period,
+            idle_timeout,
+            max_parts,
+            max_duration,
+            poll,
+            keep_going,
+            journal_text(journal)?,
+            resume,
+        );
+        let rows = crate::growing_py::row_choices(
+            parts,
+            rows,
+            md_uom,
+            angle_uom,
+            station_type,
+            end_line,
+            created_at,
+        );
+        crate::growing_py::write_rows(self, py, uri, lines, rows, choices)
+    }
+
     fn __repr__(&self) -> String {
         format!("Session({:?}, writing={})", self.url, self.writing)
     }
+}
+
+/// A journal path as text (the library takes it as a string; a path that is not text is refused).
+fn journal_text(path: Option<PathBuf>) -> PyResult<Option<String>> {
+    path.map(|path| {
+        path.to_str()
+            .map(str::to_string)
+            .ok_or_else(|| PyValueError::new_err("journal is not a valid text path"))
+    })
+    .transpose()
 }
 
 /// A `customData` value from Python: a string, or a list (or tuple) of
@@ -1510,12 +1901,28 @@ fn pushed(py: Python<'_>, report: PushReport) -> PyResult<Bound<'_, PyDict>> {
 ///
 /// `rest=True` talks to the Reservoir DDMS REST API at `url`
 /// (`https://.../api/reservoir-ddms/v2`) instead of an ETP WebSocket.
+///
+/// **`headers`** adds HTTP headers to the opening request (`{"name": "value"}`); a header the
+/// client sets itself, or one that is malformed, is refused by name, and the value of a sensitive
+/// one (`Authorization`, `Cookie`, `X-Api-Key`...) is never shown in an error.
+///
+/// **`token_source`** replaces `token`: a callable the library asks for a token when it opens the
+/// session, sends a REST request or `renew()` is called. It is called with `None` (a token is
+/// wanted) or `"refused"` (the server refused the last one: give another, or raise to give up) and
+/// answers a token, or `(token, seconds)` with how long it lasts. It is called on the thread that
+/// needs the token, with the GIL held for the call only.
+///
+/// **`server="name"`** opens a server of the command line's catalogue (`retp.toml` of the user's
+/// configuration directory, secrets by reference: an environment variable or a file): `url`, the
+/// login and the keywords of the login are the entry's, and are refused here. A server marked
+/// `protected` takes `writing=True` only when `confirm` is its own name. `rest` left at `None` is
+/// the entry's transport.
 #[pyfunction]
-#[pyo3(signature = (url, token = None, *, partition = None, insecure = false, writing = false, types = None, keepalive = None, at_once = None, rest = false, user = None, password = None, token_url = None, azure_tenant = None, cognito_region = None, client_id = None, client_secret = None, oauth_scope = None))]
+#[pyo3(signature = (url = None, token = None, *, partition = None, insecure = false, writing = false, types = None, keepalive = None, at_once = None, rest = None, user = None, password = None, token_url = None, azure_tenant = None, cognito_region = None, client_id = None, client_secret = None, oauth_scope = None, headers = None, token_source = None, server = None, confirm = None))]
 #[allow(clippy::too_many_arguments)]
 fn connect(
     py: Python<'_>,
-    url: String,
+    url: Option<String>,
     token: Option<String>,
     partition: Option<String>,
     insecure: bool,
@@ -1523,7 +1930,7 @@ fn connect(
     types: Option<Vec<String>>,
     keepalive: Option<u64>,
     at_once: Option<usize>,
-    rest: bool,
+    rest: Option<bool>,
     user: Option<String>,
     password: Option<String>,
     token_url: Option<String>,
@@ -1532,7 +1939,56 @@ fn connect(
     client_id: Option<String>,
     client_secret: Option<String>,
     oauth_scope: Option<String>,
+    headers: Option<BTreeMap<String, String>>,
+    token_source: Option<Py<PyAny>>,
+    server: Option<String>,
+    confirm: Option<String>,
 ) -> PyResult<PySession> {
+    let headers: Vec<(String, String)> = headers.unwrap_or_default().into_iter().collect();
+    if let Some(name) = server {
+        let logins = [
+            ("url", url.is_some()),
+            ("token", token.is_some()),
+            ("token_source", token_source.is_some()),
+            ("user", user.is_some()),
+            ("password", password.is_some()),
+            ("token_url", token_url.is_some()),
+            ("azure_tenant", azure_tenant.is_some()),
+            ("cognito_region", cognito_region.is_some()),
+            ("client_id", client_id.is_some()),
+            ("client_secret", client_secret.is_some()),
+            ("oauth_scope", oauth_scope.is_some()),
+        ];
+        if let Some((word, _)) = logins.iter().find(|(_, given)| *given) {
+            return Err(failed(Failure::bad_argument(format!(
+                "`{word}` and `server` together: the catalogue's entry holds the URL and the login, give the server's name alone"
+            ))));
+        }
+        let call = NamedCall {
+            name,
+            confirm,
+            writing,
+            rest,
+            insecure,
+            headers,
+            partition,
+            types: types.unwrap_or_default(),
+            keepalive,
+            at_once,
+        };
+        let inner = py.detach(|| open_named(call)).map_err(failed)?;
+        return Ok(PySession::new(inner));
+    }
+    if confirm.is_some() {
+        return Err(PyValueError::new_err(
+            "`confirm` goes with `server`: it is the name of a protected catalogue server",
+        ));
+    }
+    let Some(url) = url else {
+        return Err(PyValueError::new_err(
+            "give the server's `url`, or the `server` name of a catalogue entry",
+        ));
+    };
     let options = ConnectOptions {
         url,
         token,
@@ -1547,16 +2003,70 @@ fn connect(
             client_secret,
             oauth_scope,
         },
-        rest,
+        rest: rest.unwrap_or(false),
         partition,
         insecure,
         writing,
         types: types.unwrap_or_default(),
         keepalive_seconds: keepalive,
         at_once,
+        headers,
+        token_source: token_source.map(token_source_of),
     };
     let inner = py.detach(|| Session::open(options)).map_err(failed)?;
     Ok(PySession::new(inner))
+}
+
+/// What an ETP server announces before any session, from its capabilities document (a plain HTTP
+/// request, no WebSocket): its application and version, the protocols, data object types, formats,
+/// compression and capabilities. `url` is the WebSocket URL; the keywords are `connect`'s, for the
+/// request that reads it. A dictionary; a refusal is `SessionRefused` (the server answered
+/// otherwise), `AnswerRefused` (the document is not one) or `ValueError`-like `BadArgument`.
+#[pyfunction]
+#[pyo3(signature = (url, token = None, *, partition = None, insecure = false, user = None, password = None, token_url = None, azure_tenant = None, cognito_region = None, client_id = None, client_secret = None, oauth_scope = None, headers = None))]
+#[allow(clippy::too_many_arguments)]
+fn probe<'py>(
+    py: Python<'py>,
+    url: String,
+    token: Option<String>,
+    partition: Option<String>,
+    insecure: bool,
+    user: Option<String>,
+    password: Option<String>,
+    token_url: Option<String>,
+    azure_tenant: Option<String>,
+    cognito_region: Option<String>,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    oauth_scope: Option<String>,
+    headers: Option<BTreeMap<String, String>>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let options = ConnectOptions {
+        url,
+        token,
+        login: Choice {
+            token: None,
+            user,
+            password,
+            token_url,
+            azure_tenant,
+            cognito_region,
+            client_id,
+            client_secret,
+            oauth_scope,
+        },
+        rest: false,
+        partition,
+        insecure,
+        writing: false,
+        types: Vec::new(),
+        keepalive_seconds: None,
+        at_once: None,
+        headers: headers.unwrap_or_default().into_iter().collect(),
+        token_source: None,
+    };
+    let (info, _warnings) = py.detach(|| crate::describe::probe(options)).map_err(failed)?;
+    server_info_into_py(py, &info)
 }
 
 /// The compiled core of `retp`.
@@ -1571,8 +2081,10 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<crate::notifications::PySubscription>()?;
     module.add_class::<PyTransaction>()?;
     module.add_function(wrap_pyfunction!(connect, module)?)?;
+    module.add_function(wrap_pyfunction!(probe, module)?)?;
     module.add_function(wrap_pyfunction!(uri, module)?)?;
     module.add_function(wrap_pyfunction!(plan_push, module)?)?;
+    module.add_function(wrap_pyfunction!(crate::growing_py::md_interval, module)?)?;
     module.add("RetpError", py.get_type::<RetpError>())?;
     module.add("Unsupported", py.get_type::<Unsupported>())?;
     module.add("SessionRefused", py.get_type::<SessionRefused>())?;
@@ -1587,4 +2099,250 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("LocalError", py.get_type::<LocalError>())?;
     module.add("PushIncomplete", py.get_type::<PushIncomplete>())?;
     Ok(())
+}
+
+// ===========================================================================
+// Wave 3, session: progress callbacks, the negotiated session, tokens, probe
+// ===========================================================================
+
+/// What a progress callback is called with: a dictionary with an `"event"` key and the event's
+/// own, built under the GIL.
+type RowBuilder<E> = for<'py> fn(Python<'py>, &E) -> PyResult<Bound<'py, PyDict>>;
+
+/// A Python callable that is told how a long operation goes.
+///
+/// The operation runs with the GIL released, so each call attaches to the interpreter for the
+/// call alone. **A callable that raises is printed (`sys.excepthook`'s way) and not called again;
+/// the operation goes on**: a progress display that breaks is no reason to lose a push half done.
+/// With no callable, nothing is built.
+struct Telling<'a, E> {
+    callable: Option<&'a Py<PyAny>>,
+    row: RowBuilder<E>,
+    stopped: bool,
+}
+
+impl<'a, E> Telling<'a, E> {
+    fn new(callable: Option<&'a Py<PyAny>>, row: RowBuilder<E>) -> Self {
+        Telling {
+            callable,
+            row,
+            stopped: false,
+        }
+    }
+
+    fn say(&mut self, event: E) {
+        let Some(callable) = self.callable else { return };
+        if self.stopped {
+            return;
+        }
+        let row = self.row;
+        let outcome = Python::attach(|py| {
+            let told = row(py, &event).and_then(|dict| callable.call1(py, (dict,)).map(|_| ()));
+            if let Err(error) = &told {
+                error.print(py);
+            }
+            told
+        });
+        if outcome.is_err() {
+            self.stopped = true;
+        }
+    }
+}
+
+/// A push's event: `{"event": "planned", "islands", "objects"}`, `{"event": "sent", "island",
+/// "of"}`, `{"event": "split", "island", "into"}` or `{"event": "setback", "message"}`.
+fn push_event_row<'py>(py: Python<'py>, event: &PushEvent) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("event", event.name())?;
+    match event {
+        PushEvent::Planned { islands, objects } => {
+            out.set_item("islands", islands)?;
+            out.set_item("objects", objects)?;
+        }
+        PushEvent::Sent { island, of } => {
+            out.set_item("island", island)?;
+            out.set_item("of", of)?;
+        }
+        PushEvent::Split { island, into } => {
+            out.set_item("island", island)?;
+            out.set_item("into", into)?;
+        }
+        PushEvent::Setback(message) => out.set_item("message", message)?,
+    }
+    Ok(out)
+}
+
+/// An array's event: `{"event": "planned", "path", "blocks", "bytes"}`, `{"event": "read",
+/// "done", "total"}` or `{"event": "written", "path", "done", "of"}`.
+fn array_event_row<'py>(py: Python<'py>, event: &ArrayEvent) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("event", event.name())?;
+    match event {
+        ArrayEvent::Planned { path, blocks, bytes } => {
+            out.set_item("path", path)?;
+            out.set_item("blocks", blocks)?;
+            out.set_item("bytes", bytes)?;
+        }
+        ArrayEvent::Read { done, total } => {
+            out.set_item("done", done)?;
+            out.set_item("total", total)?;
+        }
+        ArrayEvent::Written { path, done, of } => {
+            out.set_item("path", path)?;
+            out.set_item("done", done)?;
+            out.set_item("of", of)?;
+        }
+    }
+    Ok(out)
+}
+
+/// The values of a `describe::Values` as a dictionary, each parsed by Python's `json`.
+fn values_into_dict<'py>(py: Python<'py>, values: &Values) -> PyResult<Bound<'py, PyDict>> {
+    json_rows_into_py(py, &values.rows)
+}
+
+fn protocol_into_py<'py>(py: Python<'py>, one: &ProtocolRow) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("protocol", one.protocol)?;
+    out.set_item("name", &one.name)?;
+    out.set_item("role", &one.role)?;
+    out.set_item("version", one.version)?;
+    out.set_item("capabilities", values_into_dict(py, &one.capabilities)?)?;
+    Ok(out)
+}
+
+fn negotiated_into_py<'py>(py: Python<'py>, one: &NegotiatedInfo) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("session_id", &one.session_id)?;
+    out.set_item("server_application", &one.server_application)?;
+    out.set_item("server_version", &one.server_version)?;
+    let protocols = PyList::empty(py);
+    for protocol in &one.protocols {
+        protocols.append(protocol_into_py(py, protocol)?)?;
+    }
+    out.set_item("protocols", protocols)?;
+    out.set_item("data_objects", &one.data_objects)?;
+    out.set_item("formats", &one.formats)?;
+    out.set_item("compression", &one.compression)?;
+    out.set_item("max_message", one.max_message)?;
+    out.set_item("header_extensions", one.header_extensions)?;
+    out.set_item("capabilities", values_into_dict(py, &one.capabilities)?)?;
+    out.set_item("ignored", &one.ignored)?;
+    out.set_item("deviations", &one.deviations)?;
+    out.set_item("server_time", one.server_time)?;
+    out.set_item("earliest_retained_change", one.earliest_retained_change)?;
+    Ok(out)
+}
+
+fn server_info_into_py<'py>(py: Python<'py>, one: &ServerInfo) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("url", &one.url)?;
+    out.set_item("application_name", &one.application_name)?;
+    out.set_item("application_version", &one.application_version)?;
+    out.set_item("contact", one.contact.to_vec())?;
+    out.set_item("encodings", &one.encodings)?;
+    out.set_item("formats", &one.formats)?;
+    out.set_item("compression", &one.compression)?;
+    let protocols = PyList::empty(py);
+    for protocol in &one.protocols {
+        protocols.append(protocol_into_py(py, protocol)?)?;
+    }
+    out.set_item("protocols", protocols)?;
+    out.set_item("data_objects", &one.data_objects)?;
+    out.set_item("capabilities", values_into_dict(py, &one.capabilities)?)?;
+    Ok(out)
+}
+
+fn changes_into_py<'py>(py: Python<'py>, one: &ChangesRow) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    let written = PyList::empty(py);
+    for resource in &one.written {
+        written.append(resource_into_py(py, resource)?)?;
+    }
+    let deleted = PyList::empty(py);
+    for gone in &one.deleted {
+        let row = PyDict::new(py);
+        row.set_item("uri", &gone.uri)?;
+        row.set_item("deleted_time", gone.deleted_time)?;
+        row.set_item("custom_data", json_rows_into_py(py, &gone.custom_data)?)?;
+        row.set_item("notes", &gone.notes)?;
+        deleted.append(row)?;
+    }
+    out.set_item("written", written)?;
+    out.set_item("deleted", deleted)?;
+    Ok(out)
+}
+
+fn prefetch_into_py<'py>(py: Python<'py>, one: &PrefetchRow) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    let objects = PyDict::new(py);
+    for (uri, json) in &one.objects {
+        objects.set_item(uri, loads(py, json)?)?;
+    }
+    let arrays = PyDict::new(py);
+    for (uri, info) in &one.arrays {
+        let row = PyDict::new(py);
+        row.set_item("path", &info.path)?;
+        row.set_item("dimensions", &info.dimensions)?;
+        row.set_item("logical", &info.logical)?;
+        row.set_item("transport", &info.transport)?;
+        row.set_item(
+            "preferred_subarray_dimensions",
+            &info.preferred_subarray_dimensions,
+        )?;
+        match arrays.get_item(uri)? {
+            Some(list) => list.cast_into::<PyList>()?.append(row)?,
+            None => {
+                let list = PyList::empty(py);
+                list.append(row)?;
+                arrays.set_item(uri, list)?;
+            }
+        }
+    }
+    let without_json = PyDict::new(py);
+    for (uri, xml) in &one.without_json {
+        without_json.set_item(uri, xml)?;
+    }
+    out.set_item("objects", objects)?;
+    out.set_item("arrays", arrays)?;
+    out.set_item("without_json", without_json)?;
+    out.set_item("missing", &one.missing)?;
+    Ok(out)
+}
+
+/// The Python callable of a token source as a library source: asked with `None` when a token is
+/// wanted and `"refused"` after the server refused the last one; it answers a token (a string) or
+/// `(token, seconds)` where `seconds` is how long the token lasts; it raises to give up.
+///
+/// The exception's text is kept as the reason, so **a callable must not put a token in it**; the
+/// token itself is never printed, logged nor shown in an error.
+fn token_source_of(callable: Py<PyAny>) -> Arc<dyn CredentialSource> {
+    Arc::new(FnSource::new(move |ask: Ask| {
+        Python::attach(|py| {
+            let argument: Option<&str> = match ask {
+                Ask::Token => None,
+                Ask::Refused => Some("refused"),
+            };
+            let answer = callable.call1(py, (argument,)).map_err(|error| {
+                format!(
+                    "the token source raised {}: {}",
+                    error
+                        .get_type(py)
+                        .name()
+                        .map(|n| n.to_string())
+                        .unwrap_or_default(),
+                    error.value(py)
+                )
+            })?;
+            let answer = answer.bind(py);
+            if let Ok(token) = answer.extract::<String>() {
+                return Ok(Given { token, lasts: None });
+            }
+            let (token, seconds): (String, Option<f64>) = answer.extract().map_err(|_| {
+                "the token source must answer a token (a str) or (token, seconds)".to_string()
+            })?;
+            let lasts = seconds.map(lasts_of).transpose()?;
+            Ok(Given { token, lasts })
+        })
+    }))
 }

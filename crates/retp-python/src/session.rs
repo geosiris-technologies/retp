@@ -34,28 +34,33 @@
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use energyml_core::identifiers::{EtpUri, QualifiedType, normalize_uuid};
 use energyml_core::registry::{ReadMode, Registry};
-use energyml_etp_store::pack::{Packed, Wanted, pack};
+use energyml_etp_store::convert::arrays::{array_to_wire, booleans_to_wire};
+use energyml_etp_store::pack::{Packed, Saved, Wanted, pack, save_with};
 use energyml_etp_store::push::{
     Budget, Diagnosis, Island, NoPlan, Options, Plan, Refusal, SkipReason, Skipped, Split, SplitIsland, Stop,
     WellKnown, WriteFormat, chosen, dry_run, push, push_resumable, reconnecting,
 };
 use energyml_etp_store::{DEFAULT_MESSAGE, read_object};
 use energyml_storage::EpcStore;
+use energyml_storage::array::{ArrayData, ArrayMetadata, ArrayValues as StoredValues};
+use energyml_storage::backend::ArrayBackend;
 use energyml_storage::storage::EnergymlStorage;
 use retp_avro::Avro;
 use retp_client::arrays::{
-    Array, ArrayFailure, Block, Decoded, Grouping, array_metadata, read_arrays, read_regions,
+    Array, ArrayFailure, Block, Declaration, Decoded, Grouping, SubarrayWrite, array_metadata,
+    declare_arrays, read_arrays, read_regions, write_arrays_with, write_subarrays,
 };
 use retp_client::channels::{channel_metadata, get_ranges};
+use retp_client::download::{Download, DownloadError, DownloadReport, Stopped, download_resumable};
 use retp_client::login::{Choice, LoginError};
-use retp_client::native::{self, CertificateCheck, Connect, Endpoint, Remote, Resuming};
-use retp_client::resume::{Came, Retry};
+use retp_client::native::{self, CertificateCheck, Connect, Endpoint, Remote, Reopen, Resuming};
+use retp_client::resume::{Came, Retry, RunError, RunEvent, Setback};
 use retp_client::{
     Blocking, ClientError, Ended, Opened, ResourceQuery, Transaction, blocking, commit_transaction,
     custom_data_json, custom_data_strings, custom_data_value, dataspace_uri, delete_data_objects,
@@ -176,7 +181,7 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn new(kind: Kind, message: impl Into<String>) -> Self {
+    pub(crate) fn new(kind: Kind, message: impl Into<String>) -> Self {
         Failure {
             kind,
             message: message.into(),
@@ -194,11 +199,11 @@ impl Failure {
         Failure::new(Kind::Unsupported, message)
     }
 
-    fn local(message: impl std::fmt::Display) -> Self {
+    pub(crate) fn local(message: impl std::fmt::Display) -> Self {
         Failure::new(Kind::Local, message.to_string())
     }
 
-    fn server(code: i32, message: impl Into<String>) -> Self {
+    pub(crate) fn server(code: i32, message: impl Into<String>) -> Self {
         Failure {
             kind: Kind::Server,
             message: message.into(),
@@ -207,7 +212,7 @@ impl Failure {
     }
 
     /// The error a server sent for one item of a plural request.
-    fn of_error(error: ErrorInfo) -> Self {
+    pub(crate) fn of_error(error: ErrorInfo) -> Self {
         Failure::server(error.code, error.message)
     }
 
@@ -757,15 +762,14 @@ pub struct PushReport {
     /// What the push did on its own, `(name, message)`: the `obj_` fallback
     /// is `obj_prefix_fallback` (`energyml_etp_store::push::Report::warnings`).
     pub warnings: Vec<(String, String)>,
+    /// Every island committed and nothing left out: the library's own
+    /// answer (`energyml_etp_store::push::Report::is_complete`), the one the
+    /// command line's exit code uses too. Read once, when the report is
+    /// flattened, not decided here.
+    pub complete: bool,
 }
 
 impl PushReport {
-    /// Every island committed and nothing left out - the CLI's own test for
-    /// "the push is done in full".
-    pub fn complete(&self) -> bool {
-        self.stopped.is_none() && self.left_out.is_empty()
-    }
-
     /// The library's report, flattened: each island with its state, the
     /// stop in a sentence, the reasons of the skipped objects as words.
     pub fn of(report: energyml_etp_store::push::Report) -> Self {
@@ -789,6 +793,7 @@ impl PushReport {
             })
             .collect();
         let stop = report.diagnosis();
+        let complete = report.is_complete();
         let stopped = report.stopped.as_ref().map(|stopped| match &stopped.why {
             Stop::Refused(why) => format!("island {} was refused: {why}", stopped.island + 1),
             Stop::Failed(why) => format!(
@@ -819,6 +824,7 @@ impl PushReport {
                 .into_iter()
                 .map(|warning| (warning.name.to_string(), warning.message))
                 .collect(),
+            complete,
         }
     }
 }
@@ -1277,6 +1283,44 @@ impl Session {
         })
     }
 
+    /// [`put_arrays`] on this session; it writes, so needs `writing`.
+    pub fn put_arrays(
+        &mut self,
+        uri: &str,
+        items: Vec<ArrayToPut>,
+        one_by_one: bool,
+    ) -> Result<Outcomes<()>, Failure> {
+        self.require_writing("put arrays")?;
+        put_arrays(self.remote()?, uri, items, one_by_one)
+    }
+
+    /// [`declare_array`] on this session; it writes, so needs `writing`.
+    pub fn declare_array(
+        &mut self,
+        uri: &str,
+        path: &str,
+        dimensions: Vec<u64>,
+        dtype: &str,
+        preferred: Vec<u64>,
+    ) -> Result<(), Failure> {
+        self.require_writing("declare an array")?;
+        declare_array(self.remote()?, uri, path, dimensions, dtype, preferred)
+    }
+
+    /// [`put_subarray`] on this session; it writes, so needs `writing`.
+    pub fn put_subarray(
+        &mut self,
+        uri: &str,
+        path: &str,
+        starts: Vec<u64>,
+        dimensions: &[i64],
+        values: PutValues,
+        declared: Option<Vec<u64>>,
+    ) -> Result<(), Failure> {
+        self.require_writing("put a block of an array")?;
+        put_subarray(self.remote()?, uri, path, starts, dimensions, values, declared)
+    }
+
     /// [`delete_objects`] on this session; it writes, so needs `writing`.
     pub fn delete_objects(
         &mut self,
@@ -1354,6 +1398,75 @@ impl Session {
     pub fn download_epc(&mut self, dataspace: &str, wanted: &Wanted) -> Result<Packed, Failure> {
         let registry = self.registry.clone();
         pack_dataspace(self.remote()?, &registry, dataspace, wanted)
+    }
+
+    /// [`pack_dataspace`], then [`save_to_disk`]: the package at `path`, its arrays beside it.
+    /// What the package lacks (`Packed::left_out`) comes back with what was written.
+    pub fn download_epc_to(
+        &mut self,
+        dataspace: &str,
+        wanted: &Wanted,
+        path: &str,
+    ) -> Result<(Packed, Saved), Failure> {
+        if path.is_empty() {
+            return Err(Failure::bad_argument("path names no file"));
+        }
+        let packed = self.download_epc(dataspace, wanted)?;
+        let saved = save_to_disk(&packed, path)?;
+        Ok((packed, saved))
+    }
+
+    /// A dataspace into a directory, one file per object, reconnecting when the connection
+    /// falls: `retp_client::download::download_resumable`, as `retp etp download` does. The
+    /// files already there are the journal (`overwrite` writes them again), so the same call
+    /// goes on where a stopped one stopped. A run that stops raises, naming how many files
+    /// were written before.
+    #[allow(clippy::too_many_arguments)]
+    pub fn download(
+        &mut self,
+        dataspace: &str,
+        directory: &str,
+        types: Vec<String>,
+        format: &str,
+        batch: usize,
+        overwrite: bool,
+        retries: u32,
+    ) -> Result<DownloadSummary, Failure> {
+        if directory.is_empty() {
+            return Err(Failure::bad_argument("directory names no folder"));
+        }
+        if batch == 0 {
+            return Err(Failure::bad_argument("batch must be at least 1"));
+        }
+        if retries == 0 {
+            return Err(Failure::bad_argument("retries must be at least 1"));
+        }
+        // A closed session is not opened again.
+        self.remote()?;
+        let job = Download {
+            dataspace: dataspace_uri(dataspace),
+            directory: PathBuf::from(directory),
+            data_object_types: types,
+            format: format.to_string(),
+            batch,
+            overwrite,
+        };
+        let retry = Retry {
+            max_retries: retries,
+            ..Retry::default()
+        };
+        let recipe = &self.recipe;
+        let mut connector = Reopen(|| open_remote(recipe, None));
+        let mut setbacks = Vec::new();
+        let outcome = download_resumable(&mut connector, &mut self.remote, &job, &retry, |event| {
+            if let RunEvent::Setback(setback) = &event {
+                setbacks.push(setback_note(setback));
+            }
+        });
+        match outcome {
+            Ok(report) => Ok(DownloadSummary::of(report, setbacks)),
+            Err(stopped) => Err(download_stopped(&stopped)),
+        }
     }
 }
 
@@ -1950,6 +2063,333 @@ pub fn pack_dataspace<K: Blocking>(
     wanted: &Wanted,
 ) -> Result<Packed, Failure> {
     Ok(blocking(pack(client, dataspace, registry, wanted))?)
+}
+
+// ---------------------------------------------------------------------------
+// Writing arrays (DataArray, protocol 9)
+// ---------------------------------------------------------------------------
+
+/// The values of an array a caller gives, as the bridge reads them out of numpy: the numbers
+/// storage holds (`f64` ... `u8`), or flags.
+///
+/// Neither is turned into the wire's `Array` here: both go through `energyml_etp_store`'s one
+/// public door ([`array_to_wire`], [`booleans_to_wire`]), which checks the shape and says how
+/// each element type travels.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PutValues {
+    /// Numbers, flat, row-major.
+    Numbers(StoredValues),
+    /// Flags, flat, row-major: `arrayOfBoolean`.
+    Booleans(Vec<bool>),
+}
+
+/// One array to put: its path in the resource, its shape and its values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ArrayToPut {
+    /// The array's path in the resource (`/RESQML/<uuid>/points`).
+    pub path: String,
+    /// Its dimensions, outermost first: the numpy shape.
+    pub dimensions: Vec<i64>,
+    /// Its values, flat.
+    pub values: PutValues,
+}
+
+/// The wire array of values with their shape: `energyml_etp_store::convert::arrays::array_to_wire`
+/// (or `booleans_to_wire`). Its refusal (a negative dimension, values that do not fill the
+/// dimensions) is a [`Kind::BadArgument`]: nothing was sent.
+pub fn wire_array(dimensions: &[i64], values: PutValues) -> Result<Array, Failure> {
+    match values {
+        PutValues::Booleans(flags) => booleans_to_wire(dimensions, flags),
+        PutValues::Numbers(numbers) => array_to_wire(&ArrayData {
+            metadata: ArrayMetadata::new(dimensions.to_vec(), numbers.element_type().to_string()),
+            values: numbers,
+        }),
+    }
+    .map_err(Failure::bad_argument)
+}
+
+/// No values, of the element type numpy names `dtype` (`float64`, `int16`, `bool` ...): what
+/// a declaration is made from, so that the one door says how that type travels.
+pub fn empty_values(dtype: &str) -> Result<PutValues, Failure> {
+    Ok(match dtype {
+        "float64" => PutValues::Numbers(StoredValues::F64(Vec::new())),
+        "float32" => PutValues::Numbers(StoredValues::F32(Vec::new())),
+        "int64" => PutValues::Numbers(StoredValues::I64(Vec::new())),
+        "int32" => PutValues::Numbers(StoredValues::I32(Vec::new())),
+        "int16" => PutValues::Numbers(StoredValues::I16(Vec::new())),
+        "int8" => PutValues::Numbers(StoredValues::I8(Vec::new())),
+        "uint64" => PutValues::Numbers(StoredValues::U64(Vec::new())),
+        "uint32" => PutValues::Numbers(StoredValues::U32(Vec::new())),
+        "uint16" => PutValues::Numbers(StoredValues::U16(Vec::new())),
+        "uint8" => PutValues::Numbers(StoredValues::U8(Vec::new())),
+        "bool" => PutValues::Booleans(Vec::new()),
+        other => {
+            return Err(Failure::bad_argument(format!(
+                "`{other}` is not an element type an array is written in: float64, float32, int64, int32, \
+                 int16, int8, uint64, uint32, uint16, uint8 or bool"
+            )));
+        }
+    })
+}
+
+/// Put arrays of one resource: `retp_client::arrays::write_arrays_with` (`PutDataArrays`; an
+/// array too big for a message is declared and sent block by block, as the library does it).
+///
+/// Each array answers for itself, by its path: `done` or `failed`, nothing missing from both.
+/// An array whose values do not fill its dimensions never leaves (`failed`, a `ValueError`'s
+/// kind), and the others go on. `one_by_one` is the library's `Grouping::OneByOne`.
+pub fn put_arrays<K: Blocking>(
+    client: &mut K,
+    uri: &str,
+    items: Vec<ArrayToPut>,
+    one_by_one: bool,
+) -> Result<Outcomes<()>, Failure> {
+    if items.is_empty() {
+        return Err(Failure::bad_argument("no array given"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for item in &items {
+        if !seen.insert(item.path.as_str()) {
+            return Err(Failure::bad_argument(format!("{} is given twice", item.path)));
+        }
+    }
+    let mut out = Outcomes {
+        done: Vec::new(),
+        failed: Vec::new(),
+    };
+    let mut writes = Vec::new();
+    let mut paths = Vec::new();
+    for item in items {
+        match wire_array(&item.dimensions, item.values) {
+            Ok(array) => {
+                writes.push((
+                    DataArrayIdentifier {
+                        uri: uri.to_string(),
+                        path_in_resource: item.path.clone(),
+                    },
+                    array,
+                ));
+                paths.push(item.path);
+            }
+            Err(why) => out.failed.push((item.path, why)),
+        }
+    }
+    if writes.is_empty() {
+        return Ok(out);
+    }
+    let grouping = if one_by_one {
+        Grouping::OneByOne
+    } else {
+        Grouping::Together
+    };
+    let answers = write_arrays_with(client, &writes, DEFAULT_MESSAGE, grouping, |_| {})?;
+    for (path, answer) in paths.into_iter().zip(answers) {
+        match answer {
+            Ok(()) => out.done.push((path, ())),
+            Err(why) => out.failed.push((path, write_failure(why))),
+        }
+    }
+    Ok(out)
+}
+
+/// Why an array was not written. The store's refusal is the store's (`Kind::Server`, with its
+/// code). What the library refuses before it sends (an array with no dimension, a block outside
+/// the declared array, an element bigger than a message) is the caller's request: a
+/// [`Kind::BadArgument`], in the library's words, not the "answer refused" a read's mismatch is.
+fn write_failure(failure: ArrayFailure) -> Failure {
+    match failure {
+        ArrayFailure::Store(error) => Failure::of_error(error),
+        ArrayFailure::Plan(why) | ArrayFailure::Inconsistent(why) => Failure::bad_argument(why),
+    }
+}
+
+/// Declare an array before its blocks are written: `retp_client::arrays::declare_arrays`
+/// (`PutUninitializedDataArrays`). How the element type `dtype` travels is the one door's
+/// ([`wire_array`] of no value), not a table of ours. The array's own refusal (no dimension,
+/// an empty one) is the library's.
+pub fn declare_array<K: Blocking>(
+    client: &mut K,
+    uri: &str,
+    path: &str,
+    dimensions: Vec<u64>,
+    dtype: &str,
+    preferred: Vec<u64>,
+) -> Result<(), Failure> {
+    let typed = wire_array(&[0], empty_values(dtype)?)?;
+    let item = Declaration {
+        id: DataArrayIdentifier {
+            uri: uri.to_string(),
+            path_in_resource: path.to_string(),
+        },
+        dimensions,
+        logical: typed.logical,
+        transport: typed.transport,
+        preferred,
+    };
+    one_answer(declare_arrays(client, &[item], DEFAULT_MESSAGE)?)
+}
+
+/// Put one block of an array: `retp_client::arrays::write_subarrays` (`PutDataSubarrays`).
+/// The block's shape is `dimensions` (the `counts` of the message), it starts at `starts` in
+/// the array; `declared` is the array's dimensions when the caller knows them, so that a
+/// block that goes outside is refused before it leaves.
+pub fn put_subarray<K: Blocking>(
+    client: &mut K,
+    uri: &str,
+    path: &str,
+    starts: Vec<u64>,
+    dimensions: &[i64],
+    values: PutValues,
+    declared: Option<Vec<u64>>,
+) -> Result<(), Failure> {
+    let item = SubarrayWrite {
+        id: DataArrayIdentifier {
+            uri: uri.to_string(),
+            path_in_resource: path.to_string(),
+        },
+        starts,
+        block: wire_array(dimensions, values)?,
+        declared,
+    };
+    one_answer(write_subarrays(client, &[item], DEFAULT_MESSAGE, |_| {})?)
+}
+
+/// The one answer of a request about one array.
+fn one_answer(answers: Vec<Result<(), ArrayFailure>>) -> Result<(), Failure> {
+    match answers.into_iter().next() {
+        Some(answer) => answer.map_err(write_failure),
+        None => Err(Failure::new(Kind::AnswerRefused, "no answer for the array")),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Packages on disk
+// ---------------------------------------------------------------------------
+
+/// A packed dataspace to disk: `energyml_etp_store::pack::save_with`. The archive at `path`,
+/// each array into the file the package names for it, beside the archive. A file name that is
+/// absolute or climbs out of the archive's folder is the library's refusal (a server does not
+/// choose where on disk a download writes); it, and any write that fails, is a
+/// [`Kind::Local`], and the library's words are kept.
+pub fn save_packed<B: ArrayBackend>(packed: &Packed, path: &str, backend: &B) -> Result<Saved, Failure> {
+    if path.is_empty() {
+        return Err(Failure::bad_argument("path names no file"));
+    }
+    save_with(packed, Path::new(path), backend).map_err(Failure::local)
+}
+
+/// [`save_packed`] with what this build writes arrays with: HDF5 with the `hdf5` feature. Without
+/// it, a package that has arrays is refused by name (the archive is written first, so that it
+/// says what is missing), as the command line does.
+#[cfg(feature = "hdf5")]
+pub fn save_to_disk(packed: &Packed, path: &str) -> Result<Saved, Failure> {
+    save_packed(packed, path, &energyml_storage::hdf5::Hdf5Backend)
+}
+
+/// See the `hdf5` form.
+#[cfg(not(feature = "hdf5"))]
+pub fn save_to_disk(packed: &Packed, path: &str) -> Result<Saved, Failure> {
+    if path.is_empty() {
+        return Err(Failure::bad_argument("path names no file"));
+    }
+    energyml_etp_store::pack::save(packed, Path::new(path), |file, array| {
+        Err(format!(
+            "this build cannot write HDF5, so {} of {} stays unwritten: build with the `hdf5` feature, or ask for arrays=False",
+            array.path,
+            file.display()
+        ))
+    })
+    .map_err(Failure::local)
+}
+
+/// What a directory download did, flattened: `retp_client::download::DownloadReport`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DownloadSummary {
+    /// Objects the dataspace listed, of the types asked for.
+    pub listed: usize,
+    /// Files written in this run.
+    pub written: usize,
+    /// Files already there, taken as done.
+    pub already_there: usize,
+    /// Objects the store answered with an error, each with its own.
+    pub failed: Vec<(String, Failure)>,
+    /// URIs listed that name no object, and so no file.
+    pub unnamed: Vec<String>,
+    /// The error that cut the listing short, if one did.
+    pub listing_cut_short: Option<Failure>,
+    /// What the run did to go on after a setback, in words, in order.
+    pub setbacks: Vec<String>,
+    /// The library's `DownloadReport::complete`.
+    pub complete: bool,
+}
+
+impl DownloadSummary {
+    /// The library's report, flattened, with the setbacks the run told.
+    pub fn of(report: DownloadReport, setbacks: Vec<String>) -> Self {
+        let complete = report.complete();
+        DownloadSummary {
+            listed: report.listed,
+            written: report.written,
+            already_there: report.already_there,
+            failed: report
+                .failed
+                .into_iter()
+                .map(|(uri, error)| (uri, Failure::of_error(error)))
+                .collect(),
+            unnamed: report.unnamed,
+            listing_cut_short: report.listing_cut_short.map(Failure::of_error),
+            setbacks,
+            complete,
+        }
+    }
+}
+
+/// A setback of a resumable run, in words.
+pub fn setback_note(setback: &Setback) -> String {
+    match setback {
+        Setback::Reconnecting {
+            step,
+            attempt,
+            max,
+            pause,
+            why,
+        } => format!(
+            "{step}: {why} - a new session in {} s (failure {attempt} of {max})",
+            pause.as_secs()
+        ),
+        Setback::Halved { step } => format!("asking for fewer objects at a time: {step}"),
+        Setback::Reopened { resumed, refused, .. } => {
+            let how = if *resumed {
+                "the server took the lost session back"
+            } else {
+                "a new session, from the probe"
+            };
+            match refused {
+                Some(why) => format!("{how} (the server would not take the session back: {why})"),
+                None => how.to_string(),
+            }
+        }
+    }
+}
+
+/// Why a resumable download stopped, as the failure it raises: what the library says, with how
+/// many files were written before (they stay, and the same call goes on from them).
+pub fn download_stopped(stopped: &Stopped) -> Failure {
+    let message = stopped.to_string();
+    match &stopped.why {
+        RunError::GaveUp { .. } => Failure::new(Kind::ConnectionLost, message),
+        RunError::Refused { why, .. } => {
+            let mut failure = Failure::from(why.clone());
+            failure.message = message;
+            failure
+        }
+        RunError::Final(DownloadError::Client(why)) => {
+            let mut failure = Failure::from(why.clone());
+            failure.message = message;
+            failure
+        }
+        RunError::Final(DownloadError::Io { .. }) => Failure::local(message),
+    }
 }
 
 /// Objects, as EnergyML JSON texts, in an in-memory package. Pure Rust, no

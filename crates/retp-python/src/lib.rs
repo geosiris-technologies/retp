@@ -23,6 +23,7 @@
 
 pub mod lifecycle;
 pub mod session;
+pub mod streams;
 
 // **The binding itself sits behind the `python` feature, and the default is
 // off**: a workspace member that requires an interpreter requires it for every

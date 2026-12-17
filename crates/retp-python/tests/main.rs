@@ -9,13 +9,16 @@
 //! server connection in the same process (`retp_client::memory`). `live` does
 //! need a server, and is compiled only with the `live-server` feature.
 
+mod arrays_put;
 mod connect;
 mod errors;
 mod lifecycle;
 mod operations;
+mod packages;
 mod push;
 mod scope;
 mod stage;
+mod streams;
 mod uris;
 
 #[cfg(feature = "live-server")]

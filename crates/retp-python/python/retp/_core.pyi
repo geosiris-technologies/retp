@@ -133,6 +133,28 @@ class Packed(TypedDict):
     left_out: List[str]
     taken: Dict[str, int]
 
+class SavedPackage(TypedDict):
+    """What `Session.download_epc(path=...)` wrote: the archive, the HDF5 file of each array
+    (in the order of the package's arrays), and what the package lacks."""
+
+    epc: str
+    arrays: List[str]
+    objects: int
+    left_out: List[str]
+    taken: Dict[str, int]
+
+class DownloadReport(TypedDict):
+    """What `Session.download` did. Check `complete`."""
+
+    listed: int
+    written: int
+    already_there: int
+    failed: Dict[str, Failure]
+    unnamed: List[str]
+    listing_cut_short: Optional[Failure]
+    setbacks: List[str]
+    complete: bool
+
 # ---------------------------------------------------------------------------
 # Exceptions (the tree is drawn in `retp.errors`)
 # ---------------------------------------------------------------------------
@@ -172,12 +194,20 @@ class Transaction:
     def read_only(self) -> bool: ...
 
 class Subscription:
-    """A subscription to notifications on a live session (`Session.subscribe`)."""
+    """A subscription on a live session: to notifications (`Session.subscribe`), to channels
+    (`Session.subscribe_channels`), to a producer's streaming (`Session.start_streaming`) or to the
+    parts of a growing object (`Session.subscribe_parts`)."""
 
     @property
-    def id(self) -> str: ...
+    def id(self) -> Optional[str]: ...
     @property
-    def uri(self) -> str: ...
+    def uri(self) -> Optional[str]: ...
+    @property
+    def kind(self) -> str: ...
+    @property
+    def channels(self) -> List[int]: ...
+    @property
+    def refused(self) -> Dict[int, Failure]: ...
     @property
     def closed(self) -> bool: ...
     @property
@@ -207,6 +237,25 @@ class Session:
         scope: str = "targetsOrSelf",
         types: Optional[List[str]] = None,
         with_data: bool = False,
+        to: Union[None, str, "os.PathLike[str]", Callable[[Dict[str, Any]], Any]] = None,
+    ) -> Subscription: ...
+    def subscribe_channels(
+        self,
+        channels: Sequence[Union[Dict[str, Any], str]],
+        *,
+        to: Union[None, str, "os.PathLike[str]", Callable[[Dict[str, Any]], Any]] = None,
+    ) -> Subscription: ...
+    def start_streaming(
+        self,
+        *,
+        to: Union[None, str, "os.PathLike[str]", Callable[[Dict[str, Any]], Any]] = None,
+    ) -> Subscription: ...
+    def subscribe_parts(
+        self,
+        uri: str,
+        *,
+        with_data: bool = False,
+        format: str = "xml",
         to: Union[None, str, "os.PathLike[str]", Callable[[Dict[str, Any]], Any]] = None,
     ) -> Subscription: ...
     def close(self) -> None: ...
@@ -281,6 +330,32 @@ class Session:
         start: Optional[List[int]] = None,
         count: Optional[List[int]] = None,
     ) -> Tuple["np.ndarray[Any, Any]", List[int]]: ...
+    def put_arrays(
+        self,
+        uri: str,
+        arrays: Dict[str, "np.ndarray[Any, Any]"],
+        *,
+        one_by_one: bool = False,
+    ) -> Tuple[List[str], Dict[str, Failure]]:
+        """`(done, errors)`, keyed by the array's path in the resource."""
+    def declare_array(
+        self,
+        uri: str,
+        path: str,
+        dimensions: List[int],
+        dtype: Any,
+        *,
+        preferred: Optional[List[int]] = None,
+    ) -> None: ...
+    def put_subarray(
+        self,
+        uri: str,
+        path: str,
+        start: List[int],
+        values: "np.ndarray[Any, Any]",
+        *,
+        declared: Optional[List[int]] = None,
+    ) -> None: ...
     def delete_objects(
         self, uris: List[str], *, prune_contained: bool = False
     ) -> Tuple[Dict[str, List[str]], Dict[str, Failure]]: ...
@@ -320,7 +395,20 @@ class Session:
         uris: Optional[List[str]] = None,
         arrays: bool = True,
         references: bool = False,
-    ) -> Packed: ...
+        path: Union[None, str, "os.PathLike[str]"] = None,
+    ) -> Union[Packed, SavedPackage]:
+        """The package in memory, or with `path` written to disk (a `SavedPackage`)."""
+    def download(
+        self,
+        dataspace: str,
+        directory: Union[str, "os.PathLike[str]"],
+        *,
+        types: Optional[List[str]] = None,
+        format: str = "xml",
+        batch: int = 50,
+        overwrite: bool = False,
+        retries: int = 3,
+    ) -> DownloadReport: ...
 
 def connect(
     url: str,

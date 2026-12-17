@@ -45,6 +45,10 @@ use retp_types::protocol::transaction::{
 /// `tests/growing_store/mod.rs`.
 mod growing_store;
 
+/// The buttons of the writes of Store (4), of the failed authentication and of the
+/// OpenSession's MUSTs: `tests/certification_writes/mod.rs`.
+mod certification_writes;
+
 const S: i64 = 1_000_000;
 const T0: i64 = 1_760_000_000 * S;
 const SPACE: &str = "eml:///dataspace('demo')";

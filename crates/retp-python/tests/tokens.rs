@@ -39,7 +39,7 @@ fn a_token_that_is_not_a_bearer_token_is_refused_without_being_shown() {
             lasts: None,
         })
     });
-    let refusal = source.credentials().err().expect("refused");
+    let refusal = source.credentials().expect_err("refused");
     assert!(!refusal.to_string().contains("s3cret"), "{refusal}");
 }
 
@@ -48,7 +48,7 @@ fn a_token_that_is_not_a_bearer_token_is_refused_without_being_shown() {
 #[test]
 fn a_callable_that_gives_up_says_why() {
     let source = FnSource::new(|_| Err("the vault is locked".to_string()));
-    let refusal = source.credentials().err().expect("no token");
+    let refusal = source.credentials().expect_err("no token");
     assert!(refusal.to_string().contains("the vault is locked"), "{refusal}");
 }
 
@@ -85,7 +85,7 @@ fn giving_up_after_a_refusal_is_giving_up() {
         Ask::Refused => Err("no other token".to_string()),
     });
     let why = Refused::Authorize { challenges: vec![] };
-    let gave_up = source.refused(Witness::none(), &why).err().expect("gave up");
+    let gave_up = source.refused(Witness::none(), &why).expect_err("gave up");
     assert!(gave_up.to_string().contains("no other token"), "{gave_up}");
 }
 

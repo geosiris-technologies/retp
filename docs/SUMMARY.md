@@ -13,6 +13,7 @@
   - [Discovery (3)](protocols/discovery.md)
   - [Store (4)](protocols/store.md)
   - [StoreNotification (5)](protocols/store-notification.md)
+  - [GrowingObject (6)](protocols/growing-object.md)
   - [DataArray (9)](protocols/data-array.md)
   - [Transaction (18)](protocols/transaction.md)
   - [ChannelSubscribe (21)](protocols/channel-subscribe.md)

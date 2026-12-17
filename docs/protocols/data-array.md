@@ -39,7 +39,7 @@ not, an entry of `errors` keyed by the path.
 
 ```text
 found:  [{"path", "dimensions", "logical", "transport", "preferred_subarray_dimensions"}, ...]
-errors: {path: {"kind", "code", "message"}}
+errors: {path: {"kind", "code", "name", "description", "message"}}
 ```
 
 - `dimensions`: the size of each dimension, `[16, 3]` for sixteen points of x, y, z.

@@ -150,7 +150,7 @@ schemas the wheel carries; what you get is a dictionary.
 get_object(uri)   -> (object, notes)
 get_objects(uris) -> (objects, errors, notes)
 
-objects: {uri: object dictionary}     errors: {uri: {"kind", "code", "message"}}
+objects: {uri: object dictionary}     errors: {uri: {"kind", "code", "name", "description", "message"}}
 notes:   {uri: [text, ...]}           only for the URIs that had something to say
 ```
 
@@ -221,6 +221,81 @@ with retp.connect(URL, token=TOKEN, writing=True) as session:
     print(packed["objects"], "object(s),", len(packed["epc"]), "bytes")
     assert packed["objects"] >= 1
     assert packed["epc"][:2] == b"PK"        # an EPC is a zip file
+```
+
+## Writing over what changed: `expected`, `overwrite`, `conflicts`
+
+ETP has no conditional write: a put replaces whatever is there (section 9.1.1, page
+178). A program that reads an object, edits it for an hour and puts it back would
+silently erase what someone else wrote in between. `put_objects` and `push_epc` can
+check before they write, with the store-managed field `storeLastWrite` of each object
+(ETP v1.2 section 3.12.4, page 82), which the store updates at every write. This check
+is the library's and not a message of the protocol: it lists the dataspace
+(`GetResources` with a `storeLastWriteFilter`, and `GetDeletedResources`: see
+[Discovery](discovery.md)) and compares.
+
+- `expected={uri: store_last_write}` says, for each object, **the time of the version
+  you took**. Take it from `Session.resources` (`store_last_write`), or from the `taken`
+  dictionary of `download_epc`. The keys are the URIs **as the objects you put name
+  them**.
+- An object the store changed since (its `store_last_write` is later), or deleted, is a
+  **conflict**. A push with a conflict and without `overwrite=True` **writes nothing**:
+  it stops, the report says why, and `report["conflicts"]` lists
+  `{"uri", "taken", "store"}` for each, `store` being the time the store holds, or `None`
+  if it deleted the object. The push is `retp.PushIncomplete` and the same list is in
+  `error.report["conflicts"]`.
+- `overwrite=True` sends them anyway; the conflicts stay in the report, so that you know
+  what you replaced. It needs `expected` (it is refused with a `ValueError` otherwise,
+  like an empty `expected`).
+
+```python
+# doc-example: skip (open-etp-server lists URIs without the `obj_` prefix, so the URI of
+# the object you put never equals the URI the store lists, and no conflict can be seen
+# there; run it against a store that lists the types as written)
+with retp.connect(URL, token=TOKEN, writing=True) as session:
+    known = {r["uri"]: r["store_last_write"] for r in session.resources(SPACE)["resources"]}
+    # ... someone else writes one of those objects ...
+    try:
+        report = session.put_objects(SPACE, objects, expected=known)
+    except retp.PushIncomplete as err:
+        for conflict in err.report["conflicts"]:
+            print(conflict["uri"], conflict["taken"], conflict["store"])
+        report = session.put_objects(SPACE, objects, expected=known, overwrite=True)
+```
+
+The arguments are checked before anything is sent, so a wrong combination is
+refused by name on any server:
+
+```python
+with retp.connect(URL, token=TOKEN, writing=True) as session:
+    for wrong in ({"overwrite": True}, {"expected": {}}):
+        try:
+            session.put_objects(SPACE, [feature(UUID, "never sent")], **wrong)
+        except ValueError as err:
+            print("refused before sending:", err)
+        else:
+            raise AssertionError(f"{wrong} must be refused")
+```
+
+## Following a push: `progress`
+
+A push of a big model takes minutes. `progress=callable` is called with one dictionary
+for each step, so that a program can show them: `planned` (`islands`, `objects`), then
+`sent` (`island`, `of`) after each island that went through, `split` (`island`, `into`)
+when an island was cut in two and `setback` (`message`) when the push met a problem it
+went round. `read_array` and `put_arrays` take the same keyword (see
+[Python bridge](../python.md#headers-error-codes-conflicts-progress)). The callable runs with the Python lock held, for the
+duration of the call: keep it short. **A callable that raises is printed once and is not
+called again; the operation goes on.**
+
+```python
+steps = []
+with retp.connect(URL, token=TOKEN, writing=True) as session:
+    report = session.put_objects(SPACE, [feature(UUID, "third version")], progress=steps.append)
+    assert report["complete"]
+print(steps)
+assert steps[0]["event"] == "planned", steps
+assert {step["event"] for step in steps} <= {"planned", "sent", "split", "setback"}, steps
 ```
 
 ## Cleaning up

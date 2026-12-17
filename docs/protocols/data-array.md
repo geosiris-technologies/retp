@@ -198,11 +198,34 @@ with retp.connect(URL, token=TOKEN) as session:
 
 ### Writing arrays, then reading them back
 
-The store lists the object under its own spelling of the type (open-etp-server drops
-`obj_`), so the URI is asked of the store, not built.
+Where an array goes depends on the store. A RESQML 2.0.1 array belongs to an
+`EpcExternalPartReference` (the "HDF proxy" the objects name their arrays through):
+open-etp-server answers `5` `EINVALID_ARGUMENT` ("RESQML 2.0.1 arrays are put at
+their EpcExternalPartReference") to an array put at any other object. So the example
+first writes one. The store lists an object under its own spelling of the type
+(open-etp-server drops `obj_`), so the URI is asked of the store, not built.
 
 ```python
 import numpy as np
+
+PROXY = "00000000-0000-4000-8000-0000000000a2"
+
+
+def proxy(uuid):
+    """The EpcExternalPartReference an array of a RESQML 2.0.1 object is put at."""
+    return {
+        "$type": "eml20.obj_EpcExternalPartReference",
+        "uuid": uuid,
+        "schemaVersion": "2.0",
+        "Citation": {
+            "$type": "eml20.Citation",
+            "Title": "the arrays of the docs",
+            "Originator": "retp docs",
+            "Creation": "2026-01-01T00:00:00Z",
+            "Format": "retp docs",
+        },
+        "MimeType": "application/x-hdf5",
+    }
 
 
 def uri_of(session, uuid):
@@ -219,7 +242,8 @@ points = np.arange(12, dtype="float64").reshape(4, 3)
 counts = np.array([3, 1, 4, 1, 5], dtype="int32")
 
 with retp.connect(URL, token=TOKEN, writing=True) as session:
-    uri = uri_of(session, UUID)
+    session.put_objects(SPACE, [proxy(PROXY)])
+    uri = uri_of(session, PROXY)
     done, errors = session.put_arrays(uri, {POINTS: points, COUNTS: counts})   # PutDataArrays
     print("written:", done, "refused:", errors)
     assert not errors, errors
@@ -241,7 +265,7 @@ The same array written by blocks: declare it, send two blocks, read it whole.
 ```python
 BIG = f"/RESQML/{UUID}/by-blocks"
 with retp.connect(URL, token=TOKEN, writing=True) as session:
-    uri = uri_of(session, UUID)
+    uri = uri_of(session, PROXY)
     session.declare_array(uri, BIG, [4, 3], "float64", preferred=[2, 3])       # PutUninitializedDataArrays
     session.put_subarray(uri, BIG, [0, 0], points[:2], declared=[4, 3])        # PutDataSubarrays
     session.put_subarray(uri, BIG, [2, 0], points[2:], declared=[4, 3])
@@ -301,7 +325,7 @@ with retp.connect(URL, token=TOKEN) as session:
 ```python
 with retp.connect(URL, token=TOKEN, writing=True) as session:
     transaction = session.start_transaction([SPACE])
-    session.delete_objects([URI])
+    session.delete_objects([URI, uri_of(session, PROXY)])
     session.commit_transaction(transaction)
     deleted, errors = session.delete_dataspaces([SPACE])
     print(deleted, errors)

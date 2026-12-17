@@ -1124,7 +1124,7 @@ fn authorize_required<T: Transport, C: Clock>(
         Ok(transport) => transport,
         Err(why) => return no_socket(rule, &why),
     };
-    let finding = match send(&mut transport, 1, &offer.request_session(clock.now(), 0)) {
+    let finding = match send(&mut transport, 2, &offer.request_session(clock.now(), 0)) {
         Err(why) => rule.finding(
             Verdict::NotChecked,
             format!("the RequestSession could not be sent: {why}"),
@@ -1135,11 +1135,11 @@ fn authorize_required<T: Transport, C: Clock>(
                 code,
                 message,
             } => {
-                if header.correlation_id != 1 {
+                if header.correlation_id != 2 {
                     rule.finding(
                         Verdict::Fail,
                         format!(
-                            "the exception ({}) is not correlated to the RequestSession (correlationId {}, expected 1)",
+                            "the exception ({}) is not correlated to the RequestSession (correlationId {}, expected 2)",
                             named(code),
                             header.correlation_id
                         ),
@@ -1184,7 +1184,7 @@ fn authorize_bad_token<T: Transport, C: Clock>(
         authorization: "Bearer retp-conformance.this-is-not-a-token".into(),
         supplemental_authorization: BTreeMap::new(),
     };
-    let finding = match send(&mut transport, 1, &bad) {
+    let finding = match send(&mut transport, 2, &bad) {
         Err(why) => rule.finding(
             Verdict::NotChecked,
             format!("the Authorize could not be sent: {why}"),
@@ -1196,17 +1196,17 @@ fn authorize_bad_token<T: Transport, C: Clock>(
                         Verdict::Fail,
                         "AuthorizeResponse with success true for a token that is not one",
                     )
-                } else if header.correlation_id != 1 {
+                } else if header.correlation_id != 2 {
                     rule.finding(
                         Verdict::Fail,
                         format!(
-                            "the AuthorizeResponse is not correlated to the Authorize (correlationId {}, expected 1)",
+                            "the AuthorizeResponse is not correlated to the Authorize (correlationId {}, expected 2)",
                             header.correlation_id
                         ),
                     )
                 } else {
                     // Refused, as it must be: and the session is not opened after it.
-                    match send(&mut transport, 3, &offer.request_session(clock.now(), 0)) {
+                    match send(&mut transport, 4, &offer.request_session(clock.now(), 0)) {
                         Err(why) => rule.finding(
                             Verdict::NotChecked,
                             format!("the AuthorizeResponse said success false, and the RequestSession after it could not be sent: {why}"),
@@ -1264,7 +1264,7 @@ fn authorize_challenges<T: Transport, C: Clock>(
         authorization: String::new(),
         supplemental_authorization: BTreeMap::new(),
     };
-    let finding = match send(&mut transport, 1, &empty) {
+    let finding = match send(&mut transport, 2, &empty) {
         Err(why) => rule.finding(
             Verdict::NotChecked,
             format!("the Authorize could not be sent: {why}"),

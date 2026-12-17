@@ -727,7 +727,7 @@ fn a_core_listed_in_the_open_session_is_a_failure_the_client_tolerated() {
 
 #[test]
 fn a_protocol_that_was_not_requested_is_a_failure_the_client_tolerated() {
-    let report = opened_with(|open| open.supported_protocols.push(entry(21, "store")));
+    let report = opened_with(|open| open.supported_protocols.push(entry(12, "store")));
     assert_eq!(
         verdict(&report, "core.open-session.unrequested-protocol"),
         Verdict::Fail,
